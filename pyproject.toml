@@ -1,0 +1,103 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "joint-embedding-voice2traj"
+version = "0.1.0"
+description = "Building the joint embedding model for mapping ATC communications to ADS-B trajectories."
+authors = [
+    { name = "Louis Brusset", email = "louis.brusset@etu.minesparis.psl.eu" },
+]
+requires-python = ">=3.12, <3.13"    # Python 3.12 is the latest version supported by torch-directml as of June 2024
+readme = {file = "README.md", content-type = "text/markdown"}
+license = {file = "LICENSE"}
+keywords = ["ATC", "aviation", "control tower", "frequencies", "audio", "transcription", "Whisper", "ADS-B", "trajectory", "machine learning", "deep learning", "NLP", "grammar", "phraseology", "contrastive learning", "joint embedding", "Python", "Real NVP", "normalizing flows"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+dependencies = [
+    ### General dependencies:
+    "ipykernel",
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "seaborn",
+    "tqdm",
+    #"requests",
+
+    # Deep learning dependencies:
+    "torch-directml",   # For DirectML GPUs on Windows (requires Python 3.12 max)
+    #"torch",           # For CUDA GPUs on Linux
+    "torchaudio",
+
+    # For testing:
+    "pytest",
+    "pytest-cov",
+
+    # Audio processing dependencies:
+    #"librosa",
+    #"soundfile",
+    #"pydub",
+
+    ### Others:
+    #"ffmpeg-python",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black",
+    "flake8",
+    "mypy",
+]
+
+[project.urls]
+Repository = "https://github.com/LouisBrusset/CITRIS-joint-embedding-Voice2Traj"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["joint_embedding_voice2traj*"]
+exclude = ["tests*"]
+
+[tool.black]
+line-length = 88
+target-version = ['py312']
+include = '\.pyi?$'
+extend-exclude = '''
+/(
+  # directories
+  \.eggs
+  | \.git
+  | \.hg                                                              
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | build
+  | dist
+)/
+'''
+
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "--cov=. --cov-report=html --cov-report=term-missing"
+
+[tool.mypy]
+python_version = 3.12
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
