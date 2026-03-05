@@ -11,9 +11,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
 class BlockDiagonal(nn.Module):
     def __init__(self, in_features, out_features, num_blocks, bias=True):
-        super(BlockDiagonal, self).__init__()
+        super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.num_blocks = num_blocks
@@ -34,7 +35,7 @@ class BlockDiagonal(nn.Module):
     
 class CausalConv1D(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size, dilation=1, **kwargs):
-        super(CausalConv1D, self).__init__()
+        super().__init__()
         self.padding = (kernel_size - 1) * dilation
         self.conv = nn.Conv1d(in_channels, out_channels, kernel_size, padding=self.padding, dilation=dilation, **kwargs)
 
@@ -46,13 +47,6 @@ class CausalConv1D(nn.Module):
 
 
 
-
-
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from xLSTM.utils import BlockDiagonal, CausalConv1D
 
 class sLSTMblock(nn.Module):
     def __init__(self, x_example, depth, dropout=0.2):
@@ -143,11 +137,6 @@ class sLSTMblock(nn.Module):
   
 
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from xLSTM.utils import BlockDiagonal, CausalConv1D
-
 class mLSTMblock(nn.Module):
     def __init__(self, x_example, factor, depth, dropout=0.2):
         super().__init__()
@@ -237,12 +226,6 @@ class mLSTMblock(nn.Module):
         return out
     
 
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from xLSTM.mLSTMblock import mLSTMblock
-from xLSTM.sLSTMblock import sLSTMblock
 
 class xLSTM(nn.Module):
     def __init__(self, layers, x_example, depth=4, factor=2):
