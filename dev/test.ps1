@@ -29,12 +29,17 @@ function Show-Help {
     Write-Host "  .\dev\test.ps1 clean-all"
 }
 
-function Run-Tests {
-    Write-Host "Running all tests..." -ForegroundColor Green
+function Run-Tests-real-nvp {
+    Write-Host "Running real-NVP tests..." -ForegroundColor Green
     uv run pytest -v src/tests/test_real_nvp/
 }
 
-function Clean-Artifacts {
+function Run-Tests-x-lstm {
+    Write-Host "Running xLSTM tests..." -ForegroundColor Green
+    uv run pytest -v src/tests/test_x_lstm/
+}
+
+function Clean-Tests-Artifacts {
     Write-Host "Cleaning pytest artifacts..." -ForegroundColor Green
     
     $patterns = @(
@@ -72,8 +77,9 @@ function Clean-Artifacts {
 
 # Execute command
 switch ($Command.ToLower()) {
-    "run-all" { Run-Tests }
-    "clean-all" { Clean-Artifacts }
+    "test-run-real-nvp" { Run-Tests-real-nvp; Run-Tests-x-lstm }
+    "test-run-x-lstm" { Run-Tests-x-lstm }
+    "test-clean-all" { Clean-Tests-Artifacts }
     "help" { Show-Help }
     default { 
         Write-Host "Unknown command: $Command" -ForegroundColor Red

@@ -9,9 +9,15 @@ help:
 	@echo "  test-run-all       Run all pytest tests with uv"
 	@echo "  test-clean-all     Clean pytest cache and artifacts"
 
-test-run-all:
+test-run-real-nvp:
 	@echo "Running all tests..."
 	uv run pytest -v src/tests/test_real_nvp/
+
+test-run-x-lstm:
+	@echo "Running xLSTM tests..."
+	uv run pytest -v src/tests/test_x_lstm/
+
+test-run-all: test-run-real-nvp test-run-x-lstm
 
 test-clean-all:
 	@echo "Cleaning pytest artifacts..."

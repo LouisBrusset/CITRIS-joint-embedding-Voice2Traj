@@ -5,10 +5,8 @@ This script demonstrates the full workflow including model creation, training, a
 
 import torch
 import torch.nn as nn
-from joint_embedding_voice2traj.model.real_nvp import (
-    RealNVP1D,
-    BijectiveReconstructionLoss,
-)
+from joint_embedding_voice2traj.model.real_nvp import RealNVP1D, BijectiveReconstructionLoss
+
 
 
 def main():
@@ -16,7 +14,7 @@ def main():
     dim_a = 5
     dim_b = 8
     batch_size = 32
-    n_epochs = 10
+    n_epochs = 30
     
     # Create model
     print("Creating RealNVP1D model...")
@@ -29,11 +27,7 @@ def main():
         use_tanh=True,
         padding_side='right'
     )
-    
-    # Loss function
     criterion = BijectiveReconstructionLoss(dim_a, dim_b, loss_type='mse')
-    
-    # Optimizer
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
     
     # Create dummy data
@@ -53,20 +47,13 @@ def main():
         n_batches = 0
         
         for batch_a, batch_b in dataloader:
-            # Forward pass
             b_pred, a_pred, log_det = model(batch_a, batch_b)
-            
-            # Compute loss
             loss = criterion(b_pred, a_pred, batch_b, batch_a)
-            
-            # Backward pass
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            
             epoch_loss += loss.item()
             n_batches += 1
-        
         avg_loss = epoch_loss / n_batches
         print(f"Epoch {epoch+1}/{n_epochs}, Average Loss: {avg_loss:.6f}")
     
@@ -85,6 +72,11 @@ def main():
         # B -> A -> B reconstruction
         a_from_b = model.forward_b_to_a(test_b)
         b_reconstructed = model.forward_a_to_b(a_from_b)[0]
+
+        # B -> A -> B reconstruction but repadding indermediate A with 0s
+        a_from_b_padded = model.forward_b_to_a(test_b)
+        a_from_b_padded[:, :model.pad_a] = torch.zeros_like(a_from_b_padded[:, :model.pad_a])
+        b_reconstructed_padded = model.forward_a_to_b(a_from_b_padded)[0]
     
     print("Original A vs A reconstructed from B (cycle A->B->A):")
     for i in range(min(3, len(test_a))):
@@ -100,6 +92,12 @@ def main():
         print(f"  MSE: {((test_b[i] - b_reconstructed[i])**2).mean().item():.6f}")
         print()
 
+    print("Original B vs B reconstructed from A with repadding (cycle B->A->B with repadding):")
+    for i in range(min(3, len(test_b))):
+        print(f"  Original B: {test_b[i].numpy()}")
+        print(f"  Recon B:    {b_reconstructed_padded[i].numpy()}")
+        print(f"  MSE: {((test_b[i] - b_reconstructed_padded[i])**2).mean().item():.6f}")
+        print()
 
 if __name__ == "__main__":
     main()

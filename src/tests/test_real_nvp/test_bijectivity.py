@@ -24,11 +24,8 @@ def test_bijectivity_a_to_b_to_a():
     a_original = torch.randn(batch_size, dim_a)
     
     with torch.no_grad():
-        # A -> B
-        b_pred, _ = model.forward_a_to_b(a_original)
-        
-        # B -> A
-        a_reconstructed = model.forward_b_to_a(b_pred)
+        b_pred, _ = model.forward_a_to_b(a_original)    # A -> B
+        a_reconstructed = model.forward_b_to_a(b_pred)  # B -> A
     
     # Compute reconstruction error
     reconstruction_error = torch.norm(a_original - a_reconstructed) / torch.norm(a_original)
@@ -39,10 +36,8 @@ def test_bijectivity_a_to_b_to_a():
     print(f"MSE: {mse:.6f}")
     print(f"Max absolute error: {max_error:.6f}")
     print(f"Tolerance check: {torch.allclose(a_original, a_reconstructed, atol=1e-4)}")
-    
     assert reconstruction_error < 0.1, f"Reconstruction error too large: {reconstruction_error}"
-    
-    print("✓ A -> B -> A cycle consistency verified")
+    print(">>> A -> B -> A cycle consistency verified")
     print()
 
 
@@ -76,11 +71,12 @@ def test_bijectivity_b_to_a_to_b():
     print(f"MSE: {mse:.6f}")
     print(f"Max absolute error: {max_error:.6f}")
     print(f"Tolerance check: {torch.allclose(b_original, b_reconstructed, atol=1e-4)}")
-    
     # assert reconstruction_error < 0.1, f"Reconstruction error too large: {reconstruction_error}"
-    
-    print("✓ B -> A -> B cycle consistency verified")
+    print(">>> B -> A -> B cycle consistency verified")
     print()
+    ### This test is more lenient because the mapping from B to A is not injective, so we can't expect perfect reconstruction of B. The main point is that the cycle consistency should hold, meaning that if we start from B, go to A, and then back to B, we should end up close to where we started in B space.
+    ### We should do again the test with a larger batch size and show statistics of the reconstruction error, to verify that it's generally low even if not perfect for every sample.
+    ### More over after training the model, we should expect this test to pass with a much lower reconstruction error, since the model should learn to make the mapping bijective toward 0 on the killed dimensions, so that the mapping from B to A becomes more injective and the cycle consistency becomes more accurate in both directions.
 
 
 def test_bijectivity_with_left_padding():
@@ -95,16 +91,14 @@ def test_bijectivity_with_left_padding():
     model.eval()
     
     a_original = torch.randn(batch_size, dim_a)
-    
     with torch.no_grad():
         b_pred, _ = model.forward_a_to_b(a_original)
         a_reconstructed = model.forward_b_to_a(b_pred)
     
     reconstruction_error = torch.norm(a_original - a_reconstructed) / torch.norm(a_original)
     assert reconstruction_error < 0.1
-    
     print(f"Reconstruction error (relative): {reconstruction_error:.6f}")
-    print("✓ Bijectivity with left padding verified")
+    print(">>> Bijectivity with left padding verified")
     print()
 
 
@@ -120,16 +114,14 @@ def test_bijectivity_equal_dimensions():
     model.eval()
     
     a_original = torch.randn(batch_size, dim_a)
-    
     with torch.no_grad():
         b_pred, _ = model.forward_a_to_b(a_original)
         a_reconstructed = model.forward_b_to_a(b_pred)
     
     reconstruction_error = torch.norm(a_original - a_reconstructed) / torch.norm(a_original)
     assert reconstruction_error < 0.1
-    
     print(f"Reconstruction error (relative): {reconstruction_error:.6f}")
-    print("✓ Bijectivity with equal dimensions verified")
+    print(">>> Bijectivity with equal dimensions verified")
     print()
 
 
@@ -145,18 +137,16 @@ def test_bijectivity_small_to_large():
     model.eval()
     
     a_original = torch.randn(batch_size, dim_a)
-    
     with torch.no_grad():
         b_pred, _ = model.forward_a_to_b(a_original)
         a_reconstructed = model.forward_b_to_a(b_pred)
     
     reconstruction_error = torch.norm(a_original - a_reconstructed) / torch.norm(a_original)
     assert reconstruction_error < 0.1
-    
     print(f"Space A dimension: {dim_a}")
     print(f"Space B dimension: {dim_b}")
     print(f"Reconstruction error (relative): {reconstruction_error:.6f}")
-    print("✓ Bijectivity small-to-large verified")
+    print(">>> Bijectivity small-to-large verified")
     print()
 
 
@@ -173,9 +163,7 @@ def test_bijectivity_statistics():
     model.eval()
     
     a_original = torch.randn(batch_size, dim_a)
-    
     errors = []
-    
     with torch.no_grad():
         for _ in range(n_cycles):
             b_pred, _ = model.forward_a_to_b(a_original)
@@ -183,7 +171,6 @@ def test_bijectivity_statistics():
             
             cycle_error = ((a_original - a_reconstructed) ** 2).mean(dim=1).sqrt()
             errors.extend(cycle_error.cpu().numpy().tolist())
-    
     errors = torch.tensor(errors)
     
     print(f"Number of cycles tested: {n_cycles}")
@@ -194,10 +181,8 @@ def test_bijectivity_statistics():
     print(f"Min error: {errors.min():.6f}")
     print(f"Max error: {errors.max():.6f}")
     print(f"Median error: {errors.median():.6f}")
-    
     assert errors.mean() < 0.1, f"Mean reconstruction error too large: {errors.mean()}"
-    
-    print("✓ Bijectivity statistics within acceptable range")
+    print(">>> Bijectivity statistics within acceptable range")
     print()
 
 

@@ -25,13 +25,12 @@ def test_affine_coupling_forward():
         in_dim=in_dim,
         mask=mask,
         hidden_dims=[64, 64],
-        use_tanh=True
+        use_tanh=True,
+        scale_factor=1.0,
+        shift_factor=0.0
     )
     
-    # Create dummy input
     x = torch.randn(batch_size, in_dim)
-    
-    # Forward pass
     y, log_det = coupling(x, reverse=False)
     
     print(f"Input shape: {x.shape}")
@@ -46,10 +45,9 @@ def test_affine_coupling_forward():
     x_cond = x[:, mask == 1]
     y_cond = y[:, mask == 1]
     assert torch.allclose(x_cond, y_cond), "Conditioned part should remain unchanged"
-    
-    print("✓ AffineCoupling1D forward pass OK")
-    print(f"✓ Conditioned part unchanged: {torch.allclose(x_cond, y_cond)}")
-    print(f"✓ Log-determinant range: [{log_det.min():.4f}, {log_det.max():.4f}]")
+    print(">>> AffineCoupling1D forward pass OK")
+    print(f">>> Conditioned part unchanged: {torch.allclose(x_cond, y_cond)}")
+    print(f">>> Log-determinant range: [{log_det.min():.4f}, {log_det.max():.4f}]")
     print()
 
 
@@ -66,13 +64,12 @@ def test_affine_coupling_inverse():
         in_dim=in_dim,
         mask=mask,
         hidden_dims=[64, 64],
-        use_tanh=True
+        use_tanh=True,
+        scale_factor=1.0,
+        shift_factor=0.0
     )
     
-    # Original input
     x = torch.randn(batch_size, in_dim)
-    
-    # Forward then inverse
     with torch.no_grad():
         y, _ = coupling(x, reverse=False)
         x_reconstructed, _ = coupling(y, reverse=True)
@@ -80,12 +77,10 @@ def test_affine_coupling_inverse():
     # Check reconstruction
     reconstruction_error = torch.norm(x - x_reconstructed)
     print(f"Reconstruction error (L2 norm): {reconstruction_error:.6f}")
-    
     # Should be very close (numerical precision)
     assert reconstruction_error < 1e-5, f"Reconstruction error too large: {reconstruction_error}"
-    
-    print("✓ AffineCoupling1D inverse transformation OK")
-    print(f"✓ Reconstruction accuracy: {torch.allclose(x, x_reconstructed, atol=1e-5)}")
+    print(">>> AffineCoupling1D inverse transformation OK")
+    print(f">>> Reconstruction accuracy: {torch.allclose(x, x_reconstructed, atol=1e-5)}")
     print()
 
 
@@ -106,21 +101,18 @@ def test_affine_coupling_log_det():
     )
     
     x = torch.randn(batch_size, in_dim)
-    
-    # Forward with log_det
     y, log_det = coupling(x, reverse=False)
     
     print(f"Log-determinant values: min={log_det.min():.6f}, max={log_det.max():.6f}, mean={log_det.mean():.6f}")
     print(f"Log-determinant should be finite: {torch.isfinite(log_det).all()}")
-    
     assert torch.isfinite(log_det).all(), "Log-determinant contains NaN or Inf"
     
     # Inverse should return None for log_det
     _, log_det_inv = coupling(y, reverse=True)
     assert log_det_inv is None, "Inverse should return None for log_det"
-    
-    print("✓ Log-determinant computation OK")
+    print(">>> Log-determinant computation OK")
     print()
+
 
 
 if __name__ == "__main__":

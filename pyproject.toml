@@ -39,6 +39,7 @@ dependencies = [
     "torch-directml",   # For DirectML GPUs on Windows (requires Python 3.12 max)
     #"torch",           # For CUDA GPUs on Linux
     "torchaudio",
+    "transformers",
 
     # For testing:
     "pytest",

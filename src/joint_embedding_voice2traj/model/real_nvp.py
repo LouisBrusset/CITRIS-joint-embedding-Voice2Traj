@@ -16,8 +16,6 @@ class ConditionerMLP(nn.Module):
     About the use of tanh: If use_tanh is True, the scale parameters are clamped using a tanh function to prevent extreme scaling,
         which can help stabilize training. The scale_factor and shift_factor allow for learnable scaling and shifting of the tanh output,
         giving the model flexibility in how it constrains the scales.
-
-    
     
     Args:
         cond_dim (int): Dimension of the conditioned part (mask=1)
@@ -75,7 +73,6 @@ class ConditionerMLP(nn.Module):
             s = self.scale_factor * torch.tanh(s) + self.shift_factor
         
         return s, t
-
 
 
 class AffineCoupling1D(nn.Module):
@@ -227,7 +224,6 @@ class ActNorm1D(nn.Module):
     def inverse(self, y: torch.Tensor) -> torch.Tensor:
         """Apply inverse transformation."""
         return self.forward(y, reverse=True)[0]
-
 
 
 class RealNVP1D(nn.Module):
@@ -419,7 +415,6 @@ class RealNVP1D(nn.Module):
         return b_pred, a_pred, log_det
 
 
-
 class BijectiveReconstructionLoss(nn.Module):
     """
     Loss function for training RealNVP with paired data.
@@ -480,7 +475,6 @@ class BijectiveReconstructionLoss(nn.Module):
         total_loss = self.lambda_forward * loss_forward + self.lambda_backward * loss_backward
         
         return total_loss
-
 
 
 class GaussianPriorLoss(nn.Module):
