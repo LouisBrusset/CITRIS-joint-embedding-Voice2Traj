@@ -6,12 +6,125 @@ Paper: https://arxiv.org/abs/2203.16822
 Author: Juan Zuluaga-Gomez et al.
 """
 
+import os
+import json
+from pathlib import Path
 from typing import Union, Optional, Dict, List
 
 import numpy as np
 import torch
 import torchaudio
 from transformers import AutoModelForCTC, Wav2Vec2Processor, Wav2Vec2ProcessorWithLM
+
+
+def _project_root() -> Path:
+    """Returns the repository root path."""
+    return Path(__file__).resolve().parents[3]
+
+
+def _local_model_dir(model_id: str, models_root: Optional[Union[str, Path]] = None) -> Path:
+    """Builds the local directory used to persist pretrained assets."""
+    root = Path(models_root) if models_root is not None else _project_root() / "models"
+    model_name = model_id.split("/")[-1]
+    return root / model_name
+
+
+def _from_pretrained_with_optional_token(loader_cls, source: str, **kwargs):
+    """Loads a Hugging Face artifact and uses HF_TOKEN when available."""
+    hf_token = _resolve_hf_token()
+    if hf_token:
+        try:
+            return loader_cls.from_pretrained(source, token=hf_token, **kwargs)
+        except TypeError:
+            return loader_cls.from_pretrained(source, use_auth_token=hf_token, **kwargs)
+    return loader_cls.from_pretrained(source, **kwargs)
+
+
+def _resolve_hf_token() -> Optional[str]:
+    """Resolves Hugging Face token from environment, then local JSON files."""
+    env_token = os.getenv("HF_TOKEN")
+    if env_token:
+        return env_token
+
+    candidate_files = [
+        _project_root() / "huggingface_token.json",
+        Path(__file__).resolve().parent / "huggingface_token.json",
+    ]
+
+    for token_file in candidate_files:
+        if not token_file.exists():
+            continue
+
+        try:
+            with open(token_file, "r", encoding="utf-8") as file_obj:
+                data = json.load(file_obj)
+        except (OSError, json.JSONDecodeError):
+            continue
+
+        if isinstance(data, str) and data.strip():
+            return data.strip()
+
+        if isinstance(data, dict):
+            for key in ("HF_TOKEN", "hf_token", "token", "huggingface_token"):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+
+    return None
+
+
+def _load_audio_file(audio_path: str) -> tuple:
+    """Load an audio file as (waveform_tensor, sample_rate).
+
+    Tries torchaudio.load first. If that fails (no installed backend),
+    falls back to ffmpeg + Python stdlib wave module. ffmpeg must be on PATH.
+    """
+    try:
+        return torchaudio.load(audio_path)
+    except RuntimeError:
+        return _load_with_ffmpeg(audio_path)
+
+
+def _load_with_ffmpeg(audio_path: str) -> tuple:
+    """Decode audio with ffmpeg as subprocess, read result with stdlib wave."""
+    import shutil
+    import subprocess
+    import tempfile
+    import wave as _wave
+
+    ffmpeg_cmd = shutil.which("ffmpeg")
+    if not ffmpeg_cmd:
+        raise RuntimeError(
+            f"torchaudio found no backend to decode '{audio_path}'. "
+            "Install ffmpeg and add it to PATH, or install a torchaudio audio backend."
+        )
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp_path = tmp.name
+
+    try:
+        subprocess.run(
+            [ffmpeg_cmd, "-y", "-i", audio_path, "-f", "wav", tmp_path],
+            check=True,
+            capture_output=True,
+        )
+        with _wave.open(tmp_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+    dtype_map = {1: np.int8, 2: np.int16, 4: np.int32}
+    dtype = dtype_map.get(sampwidth, np.int16)
+    data = np.frombuffer(raw, dtype=dtype).astype(np.float32) / float(np.iinfo(dtype).max)
+    if n_channels > 1:
+        waveform = torch.from_numpy(data.reshape(-1, n_channels).T)  # (channels, samples)
+    else:
+        waveform = torch.from_numpy(data[np.newaxis, :])
+    return waveform, framerate
 
 
 class ATCEncoder:
@@ -25,6 +138,7 @@ class ATCEncoder:
             model_id: str = "Jzuluaga/wav2vec2-xls-r-300m-en-atc-uwb-atcc-and-atcosim",
             device: Optional[torch.device] = None,
             output_hidden_states: bool = False,
+            models_root: Optional[Union[str, Path]] = None,
         ) -> None:
         """
         Initializes the encoder.
@@ -37,12 +151,32 @@ class ATCEncoder:
         self.model_id = model_id
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.output_hidden_states = output_hidden_states
+        self.local_model_path = _local_model_dir(model_id=model_id, models_root=models_root)
 
-        # Load processor (always the non-LM version for encoder-only tasks)
-        self.processor = Wav2Vec2Processor.from_pretrained(model_id)
+        # Try local first; if missing/incomplete, download once and persist locally.
+        if self.local_model_path.exists():
+            try:
+                self.processor = Wav2Vec2Processor.from_pretrained(
+                    str(self.local_model_path),
+                    local_files_only=True,
+                )
+                self.model = AutoModelForCTC.from_pretrained(
+                    str(self.local_model_path),
+                    local_files_only=True,
+                )
+            except (OSError, ValueError):
+                self.processor = _from_pretrained_with_optional_token(Wav2Vec2Processor, model_id)
+                self.model = _from_pretrained_with_optional_token(AutoModelForCTC, model_id)
+                self.local_model_path.mkdir(parents=True, exist_ok=True)
+                self.processor.save_pretrained(str(self.local_model_path))
+                self.model.save_pretrained(str(self.local_model_path))
+        else:
+            self.processor = _from_pretrained_with_optional_token(Wav2Vec2Processor, model_id)
+            self.model = _from_pretrained_with_optional_token(AutoModelForCTC, model_id)
+            self.local_model_path.mkdir(parents=True, exist_ok=True)
+            self.processor.save_pretrained(str(self.local_model_path))
+            self.model.save_pretrained(str(self.local_model_path))
 
-        # Load the full CTC model; we can access its base encoder via model.wav2vec2
-        self.model = AutoModelForCTC.from_pretrained(model_id)
         self.model.to(self.device)
         self.model.eval()
 
@@ -70,8 +204,8 @@ class ATCEncoder:
             ValueError: If neither audio_path nor audio_array is provided.
         """
         if audio_path is not None:
-            # Load audio with torchaudio
-            waveform, orig_sr = torchaudio.load(audio_path)
+            # Load audio (torchaudio if backend available, else ffmpeg fallback)
+            waveform, orig_sr = _load_audio_file(audio_path)
             # Convert to mono if stereo
             if waveform.shape[0] > 1:
                 waveform = torch.mean(waveform, dim=0, keepdim=True)
@@ -169,6 +303,7 @@ class ATCDecoder:
         use_lm: bool = False,
         device: Optional[torch.device] = None,
         model: Optional[AutoModelForCTC] = None,
+        models_root: Optional[Union[str, Path]] = None,
     ) -> None:
         """
         Initializes the decoder.
@@ -182,19 +317,68 @@ class ATCDecoder:
         self.model_id = model_id
         self.use_lm = use_lm
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.local_model_path = _local_model_dir(model_id=model_id, models_root=models_root)
 
         # Load the appropriate processor
         if use_lm:
             try:
-                self.processor = Wav2Vec2ProcessorWithLM.from_pretrained(model_id)
+                if self.local_model_path.exists():
+                    try:
+                        self.processor = Wav2Vec2ProcessorWithLM.from_pretrained(
+                            str(self.local_model_path),
+                            local_files_only=True,
+                        )
+                    except (OSError, ValueError):
+                        self.processor = _from_pretrained_with_optional_token(
+                            Wav2Vec2ProcessorWithLM,
+                            model_id,
+                        )
+                        self.local_model_path.mkdir(parents=True, exist_ok=True)
+                        self.processor.save_pretrained(str(self.local_model_path))
+                else:
+                    self.processor = _from_pretrained_with_optional_token(
+                        Wav2Vec2ProcessorWithLM,
+                        model_id,
+                    )
+                    self.local_model_path.mkdir(parents=True, exist_ok=True)
+                    self.processor.save_pretrained(str(self.local_model_path))
             except ImportError as e:
                 raise ImportError(
                     "LM decoding requires KenLM. Install with: pip install https://github.com/kpu/kenlm/archive/master.zip"
                 ) from e
         else:
-            self.processor = Wav2Vec2Processor.from_pretrained(model_id)
+            if self.local_model_path.exists():
+                try:
+                    self.processor = Wav2Vec2Processor.from_pretrained(
+                        str(self.local_model_path),
+                        local_files_only=True,
+                    )
+                except (OSError, ValueError):
+                    self.processor = _from_pretrained_with_optional_token(Wav2Vec2Processor, model_id)
+                    self.local_model_path.mkdir(parents=True, exist_ok=True)
+                    self.processor.save_pretrained(str(self.local_model_path))
+            else:
+                self.processor = _from_pretrained_with_optional_token(Wav2Vec2Processor, model_id)
+                self.local_model_path.mkdir(parents=True, exist_ok=True)
+                self.processor.save_pretrained(str(self.local_model_path))
 
-        self.model = model or AutoModelForCTC.from_pretrained(model_id)
+        if model is not None:
+            self.model = model
+        elif self.local_model_path.exists():
+            try:
+                self.model = AutoModelForCTC.from_pretrained(
+                    str(self.local_model_path),
+                    local_files_only=True,
+                )
+            except (OSError, ValueError):
+                self.model = _from_pretrained_with_optional_token(AutoModelForCTC, model_id)
+                self.local_model_path.mkdir(parents=True, exist_ok=True)
+                self.model.save_pretrained(str(self.local_model_path))
+        else:
+            self.model = _from_pretrained_with_optional_token(AutoModelForCTC, model_id)
+            self.local_model_path.mkdir(parents=True, exist_ok=True)
+            self.model.save_pretrained(str(self.local_model_path))
+
         self.model.to(self.device)
         self.model.eval()
 
@@ -253,6 +437,7 @@ class ATCTranscriptor:
         use_lm: bool = False,
         device: Optional[torch.device] = None,
         output_hidden_states: bool = False,
+        models_root: Optional[Union[str, Path]] = None,
     ) -> None:
         """
         Initializes the transcriptor with an encoder and a decoder.
@@ -267,12 +452,14 @@ class ATCTranscriptor:
             model_id=model_id,
             device=device,
             output_hidden_states=output_hidden_states,
+            models_root=models_root,
         )
         self.decoder = ATCDecoder(
             model_id=model_id,
             use_lm=use_lm,
             device=device,
             model=self.encoder.model,
+            models_root=models_root,
         )
 
     def forward_encoder(

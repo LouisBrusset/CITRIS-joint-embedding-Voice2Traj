@@ -81,12 +81,16 @@ uv.lock
 ### User generated files
 ## Large datasets
 #
-data/
-results/
-models/
+data/*
+results/*
+models/*
+!data/.gitkeep
+!results/.gitkeep
+!models/.gitkeep
 
 ## Token files
 #
+src/joint_embedding_voice2traj/model/huggingface_token.json
 
 ## But keep this specific file
 #

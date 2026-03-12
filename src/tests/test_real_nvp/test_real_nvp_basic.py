@@ -40,8 +40,8 @@ def test_realnvp_creation():
     assert model3.dim_a == 10
     assert model3.dim_b == 6
     assert model3.model_dim == 10
-    assert model3.pad_a == 4
-    assert model3.pad_b == 0
+    assert model3.pad_a == 0
+    assert model3.pad_b == 4
     print(f">>> Padding computed correctly: pad_a={model3.pad_a}, pad_b={model3.pad_b}")
     print()
 

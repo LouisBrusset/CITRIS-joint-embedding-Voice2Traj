@@ -67,7 +67,7 @@ class LSTMPredictor(nn.Module):
         # Final linear layer to produce predictions
         self.fc = nn.Linear(combined_size, output_size * prediction_horizon)
 
-    def forward(self, x: torch.Tensor, hidden: list = None, truncate_length: int = None) -> tuple(torch.Tensor, list):
+    def forward(self, x: torch.Tensor, hidden: list = None, truncate_length: int = None) -> tuple[torch.Tensor, list]:
         """
         Forward pass.
         If truncate_length is None, processes the entire sequence at once (standard BPTT = Backpropagation Through Time).

@@ -140,12 +140,10 @@ class mLSTMCell(nn.Module):
         self.wq = nn.Linear(input_size, hidden_size, bias=False)
         self.wk = nn.Linear(input_size, hidden_size, bias=False)
         self.wv = nn.Linear(input_size, hidden_size, bias=False)
-        self.wo = nn.Linear(input_size, hidden_size, bias=False)
         # Gates (input, forget, output) – using linear layers
         self.wi = nn.Linear(input_size, hidden_size, bias=False)
         self.wf = nn.Linear(input_size, hidden_size, bias=False)
-        # Output gate also depends on previous hidden?
-        self.wo_gate = nn.Linear(input_size, hidden_size, bias=False)
+        self.wo = nn.Linear(input_size, hidden_size, bias=False)
 
         # Biases
         self.bq = nn.Parameter(torch.zeros(hidden_size))
@@ -154,7 +152,6 @@ class mLSTMCell(nn.Module):
         self.bi = nn.Parameter(torch.zeros(hidden_size))
         self.bf = nn.Parameter(torch.zeros(hidden_size))
         self.bo = nn.Parameter(torch.zeros(hidden_size))
-        self.bog = nn.Parameter(torch.zeros(hidden_size))  # for output gate
 
         # Activation
         self.activation_qk = nn.Tanh()   # or identity? Usually tanh on q/k? Paper doesn't specify.
@@ -197,7 +194,7 @@ class mLSTMCell(nn.Module):
         n_t = f_t * n_prev + i_t * k_t
 
         # Output gate
-        o_tilde = self.wo_gate(x_t) + self.bog
+        o_tilde = self.wo(x_t) + self.bo
         o_t = self.activation_o(o_tilde)
 
         # Compute output: h_t = o_t * (C_t @ q_t) / max(|n_t^T q_t|, 1)
