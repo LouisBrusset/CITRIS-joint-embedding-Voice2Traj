@@ -9,7 +9,9 @@ description = "Building the joint embedding model for mapping ATC communications
 authors = [
     { name = "Louis Brusset", email = "louis.brusset@etu.minesparis.psl.eu" },
 ]
-requires-python = ">=3.12, <3.13"    # Python 3.12 is the latest version supported by torch-directml as of June 2024
+# Python 3.12 required whether you want to use torch-directml (for Intel GPUs) or torch (for CUDA GPUs) => change the dependencies accordingly in the [project.dependencies] section.
+requires-python = ">=3.12, <3.13"       # Python 3.12 only, required for current torch/torchaudio CUDA wheels on Windows & torch-directml wheels for Windows
+
 readme = {file = "README.md", content-type = "text/markdown"}
 license = {file = "LICENSE"}
 keywords = ["ATC", "aviation", "control tower", "frequencies", "audio", "transcription", "Whisper", "ADS-B", "trajectory", "machine learning", "deep learning", "NLP", "grammar", "phraseology", "contrastive learning", "joint embedding", "Python", "Real NVP", "normalizing flows"]
@@ -36,9 +38,9 @@ dependencies = [
     #"requests",
 
     # Deep learning dependencies:
-    "torch-directml",   # For DirectML GPUs on Windows (requires Python 3.12 max)
-    #"torch",           # For CUDA GPUs on Linux
-    "torchaudio",
+    #"torch-directml",      # For DirectML GPUs on Windows
+    "torch==2.5.1",         # CUDA build via uv index mapping (cu124)
+    "torchaudio==2.5.1",
     "transformers",
 
     # For testing:
@@ -53,6 +55,15 @@ dependencies = [
     ### Others:
     #"ffmpeg-python",
 ]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu124" }]
+torchaudio = [{ index = "pytorch-cu124" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
 
 [project.optional-dependencies]
 dev = [
