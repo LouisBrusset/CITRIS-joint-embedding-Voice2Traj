@@ -35,25 +35,18 @@ dependencies = [
     "matplotlib",
     "seaborn",
     "tqdm",
+    "netcdf4",
     #"requests",
 
     # Deep learning dependencies:
     #"torch-directml",      # For DirectML GPUs on Windows
-    "torch==2.5.1",         # CUDA build via uv index mapping (cu124)
+    "torch==2.5.1", # CUDA build via uv index mapping (cu124)
     "torchaudio==2.5.1",
     "transformers",
 
     # For testing:
     "pytest",
     "pytest-cov",
-
-    # Audio processing dependencies:
-    #"librosa",
-    #"soundfile",
-    #"pydub",
-
-    ### Others:
-    #"ffmpeg-python",
 ]
 
 [tool.uv.sources]
