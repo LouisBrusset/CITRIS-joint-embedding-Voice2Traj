@@ -70,7 +70,7 @@ class Encoder_Decoder(nn.Module):
         x = x.view(batch_size, -1)  # flatten sequence dimension into feature dimension
         if representation_only:
             return self.encoder(x)
-        elif:
+        else:
             return self.decoder(self.encoder(x)).view(batch_size, -1, feature_dim)  # reshape back to (batch_size, prediction_horizon, feature_dim)
         
 

@@ -16,10 +16,13 @@ from joint_embedding_voice2traj.ml_tools.train_callbacks import EarlyStopping
 
 
 
+
+
 def train_model_trajectory_prediction(
+        model_type: str,
         model: torch.nn.Module, 
         optimizer: torch.optim.Optimizer, 
-        loss_fn: torch.nn.Module | torch.nn.functional | callable,
+        loss_fn: callable,
         train_loader: DataLoader, 
         valid_loader: DataLoader, 
         num_epochs: int = 10, 
@@ -45,6 +48,8 @@ def train_model_trajectory_prediction(
     torch.cuda.empty_cache()
     print("------training on {}-------\n".format(device))
     model.to(device)
+    use_amp = (device is not None and device.type == "cuda" and model_type in ["m_lstm", "x_lstm"])
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)  # Only use mixed precision for the more complex models to speed up training and reduce memory usage, while keeping it disabled for simpler models to avoid potential instability issues.
 
     history = {'train_loss': [], 'valid_loss': []}
     print(f"{f'Epoch 0   /{num_epochs}':<20} ||| {'Train Loss':<15} ||| {'Valid Loss':<15}")
@@ -57,12 +62,22 @@ def train_model_trajectory_prediction(
         train_loss = 0.0
         for past, future, _ in tqdm(train_loader, desc="Training", leave=False):
             past, future = past.to(device), future.to(device)
-            predictions, _ = model(x=past, **(train_kwargs if train_kwargs is not None else {}))
-            loss = torch.nn.functional.mse_loss(predictions, future)
+            with torch.autocast(device_type=device.type, enabled=use_amp):
+                if model_type == "lstm_normal":
+                    predictions, _ = model(x=past, **(train_kwargs if train_kwargs is not None else {}))
+                elif model_type in ["encoder_decoder", "s_lstm", "m_lstm", "x_lstm"]:
+                    predictions = model(x=past, **(train_kwargs if train_kwargs is not None else {}))
+
+                loss = loss_fn(predictions, future)
 
             optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
             train_loss += loss.item()
         train_loss /= len(train_loader)
         history['train_loss'].append(train_loss)
@@ -73,8 +88,13 @@ def train_model_trajectory_prediction(
         with torch.no_grad():
             for past, future, _ in tqdm(valid_loader, desc="Validation", leave=False):
                 past, future = past.to(device), future.to(device)
-                predictions, hidden_states = model(x=past, )
-                loss = loss_fn(predictions, future)
+                with torch.autocast(device_type=device.type, enabled=use_amp):
+                    if model_type == "lstm_normal":
+                        predictions, _ = model(x=past, **(train_kwargs if train_kwargs is not None else {}))
+                    elif model_type in ["encoder_decoder", "s_lstm", "m_lstm", "x_lstm"]:
+                        predictions = model(x=past, **(train_kwargs if train_kwargs is not None else {}))
+                    
+                    loss = loss_fn(predictions, future)
                 valid_loss += loss.item()
         valid_loss /= len(valid_loader)
         history['valid_loss'].append(valid_loss)
@@ -110,24 +130,34 @@ def plot_history(history_train: list, history_valid: list) -> None:
     return None
 
 
-def train_model(model: torch.nn.Module, train_kwargs: dict = None) -> None:
+def train_model(model_type: str, model: torch.nn.Module, train_kwargs: dict = None) -> None:
+    """
+    model_type: "lstm_normal" | "encoder_decoder" | "s_lstm" | "m_lstm" | "x_lstm" | "transformer"
+    """
+    assert model_type in ["lstm_normal", "encoder_decoder", "s_lstm", "m_lstm", "x_lstm", "transformer"], f"Invalid model type: {model_type}"
     seed_everything(42)
     device = select_torch_device("cuda")
+    if model_type in ["m_lstm", "x_lstm"]:
+        batch_size = 1024  # I wisely chose 1024 for the training to be the fastest as possible -> 2048 saturate the GPU memory (12GB)
+    else:
+        batch_size = 10000
+
+    print(f"Batch size selected for {model_type}: {batch_size}")
     file_path = Path(__file__).parent.parent.parent.parent.parent / "data" / "step_1_trajectories" / "trajectories_2.nc"
     train_dataloader, valid_dataloader = create_dataloaders(
         file_path,
         train_valid_split=0.2, 
-        batch_size=10000,
+        batch_size=batch_size,
         shuffle=True,
     )
     train_dataloader.dataset.dataset.display_norm_params()  # accessing the original dataset through the Subset wrapper
     
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
-    loss_fn = torch.nn.functional.mse_loss()
+    loss_fn = torch.nn.MSELoss()
     callbacks = {
         "early_stopper": EarlyStopping(min_delta=0.001, patience=5)
     }
-    history = train_model_trajectory_prediction(model, optimizer, train_dataloader, valid_dataloader, loss_fn, num_epochs=8, callbacks=callbacks, device=device, train_kwargs=train_kwargs)
+    history = train_model_trajectory_prediction(model_type, model, optimizer, loss_fn, train_dataloader, valid_dataloader, num_epochs=1, callbacks=callbacks, device=device, train_kwargs=train_kwargs)
     plot_history(history['train_loss'], history['valid_loss'])
 
     return None
@@ -150,7 +180,7 @@ def main_lstm_normal():
         "hidden": None,
         "truncate_length": None,
     }
-    train_model(model, train_kwargs=train_kwargs)
+    train_model("lstm_normal", model, train_kwargs=train_kwargs)
 
 
 from joint_embedding_voice2traj.model.encoder_decoder import Encoder_Decoder
@@ -166,16 +196,58 @@ def main_encoder_decoder():
     train_kwargs = {
         "representation_only": False,
     }
-    train_model(model, train_kwargs=train_kwargs)
+    train_model("encoder_decoder", model, train_kwargs=train_kwargs)
 
 
+from joint_embedding_voice2traj.model.x_lstm import xLSTM
+def main_s_lstm():
+    model = xLSTM(
+        input_size=6,
+        hidden_size=256,
+        num_blocks=1,
+        block_types=['s'],
+        num_heads=1,
+        head_dim=64,
+        prediction_steps=4
+    )
+    train_kwargs = None
+    train_model("s_lstm", model, train_kwargs=train_kwargs)
 
 
+def main_m_lstm():
+    model = xLSTM(
+        input_size=6,
+        hidden_size=256,
+        num_blocks=1,
+        block_types=['m'],
+        num_heads=1,
+        head_dim=64,
+        prediction_steps=4
+    )
+    train_kwargs = None
+    train_model("m_lstm", model, train_kwargs=train_kwargs)
 
+
+def main_x_lstm():
+    model = xLSTM(
+        input_size=6,
+        hidden_size=256,
+        num_blocks=4,
+        block_types=['s', 'm', 's', 'm'],
+        num_heads=1,
+        head_dim=64,
+        prediction_steps=4
+    )
+    train_kwargs = None
+    train_model("x_lstm", model, train_kwargs=train_kwargs)
 
 
 
 
 
 if __name__ == "__main__":
-    main_encoder_decoder()
+    #main_lstm_normal()
+    #main_encoder_decoder()
+    #main_s_lstm()
+    main_m_lstm()
+    #main_x_lstm()

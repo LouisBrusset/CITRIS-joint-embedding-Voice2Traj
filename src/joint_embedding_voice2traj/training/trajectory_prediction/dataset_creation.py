@@ -69,7 +69,10 @@ def create_dataloaders(
     train_dataset = Subset(dataset, list(range(split_idx)))
     valid_dataset = Subset(dataset, list(range(split_idx, len(dataset))))
 
-    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=shuffle, num_workers=4, pin_memory=True)
-    val_dataloader = DataLoader(valid_dataset, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True)
+    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=shuffle, num_workers=1, pin_memory=True)
+    valid_dataloader = DataLoader(valid_dataset, batch_size=batch_size, shuffle=False, num_workers=1, pin_memory=True)
+    # Here num_workers=1 is set to avoid this potential issues with multiprocessing on Windows
+    # _pickle.UnpicklingError: pickle data was truncated
+    # OSError: [Errno 22] Invalid argument
 
-    return train_dataloader, val_dataloader
+    return train_dataloader, valid_dataloader
