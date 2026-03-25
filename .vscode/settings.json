@@ -1,0 +1,11 @@
+{
+    "python-envs.defaultEnvManager": "ms-python.python:venv",
+    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.exclude": ["**/node_modules", "**/__pycache__", "**/.*", "models/**", "data/**", "results/**", "notebooks/**"],
+    "python.analysis.inlayHints.functionReturnTypes": false,
+    "python.analysis.inlayHints.variableTypes": false,
+    "python.analysis.typeCheckingMode": "basic",
+    "python.linting.enabled": false,
+    "pylance.analysis.typeCheckingMode": "basic"
+}

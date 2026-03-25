@@ -57,7 +57,7 @@ ipython_config.py
 dmypy.json
 
 # Visual Studio Code
-.vscode/
+# .vscode/
 
 # pyenv
 .python-version
