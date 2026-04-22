@@ -43,6 +43,8 @@ dependencies = [
     "torch==2.5.1", # CUDA build via uv index mapping (cu124)
     "torchaudio==2.5.1",
     "transformers",
+    "faster-whisper",
+    "h5py",
 
     # For testing:
     "pytest",

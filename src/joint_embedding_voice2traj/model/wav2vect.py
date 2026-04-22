@@ -127,6 +127,13 @@ def _load_with_ffmpeg(audio_path: str) -> tuple:
     return waveform, framerate
 
 
+def pad_or_truncate(audio: np.ndarray, target_samples: int) -> np.ndarray:
+    """Pad with zeros or truncate to exactly target_samples."""
+    if len(audio) >= target_samples:
+        return audio[:target_samples]
+    return np.pad(audio, (0, target_samples - len(audio)))
+
+
 class ATCEncoder:
     """
     Encodes ATC speech audio into vector representations using the ATC-finetuned Wav2Vec2-XLS-R model.
@@ -236,6 +243,7 @@ class ATCEncoder:
         audio_array: Optional[np.ndarray] = None,
         sampling_rate: Optional[int] = None,
         return_hidden_states: Optional[bool] = None,
+        pad_to_duration_s: Optional[float] = None,
     ) -> Dict[str, torch.Tensor]:
         """
         Encodes the input audio into a vector representation.
@@ -244,17 +252,21 @@ class ATCEncoder:
             audio_path (str, optional): Path to an audio file.
             audio_array (np.ndarray, optional): Raw audio array.
             sampling_rate (int, optional): Sampling rate of the array.
-            return_hidden_states (bool, optional): Overrides the instance setting. If True, returns hidden states from the transformer encoder.
+            return_hidden_states (bool, optional): Overrides the instance setting.
+            pad_to_duration_s (float, optional): If set, pad or truncate audio to this
+                duration (seconds) before encoding. Produces a fixed-size representation.
 
         Returns:
             Dict[str, torch.Tensor]: A dictionary containing:
-                - "representation": The encoder representation.
+                - "representation": shape (1, T, 1024). T is fixed when pad_to_duration_s is set.
                 - "hidden_states" (optional): If return_hidden_states=True, all hidden layers.
         """
-        # Load and resample audio
         audio = self._load_and_resample(audio_path, audio_array, sampling_rate)
 
-        # Process audio to model inputs
+        if pad_to_duration_s is not None:
+            target_samples = int(pad_to_duration_s * self.target_sampling_rate)
+            audio = pad_or_truncate(audio, target_samples)
+
         inputs = self.processor(audio, sampling_rate=self.target_sampling_rate, return_tensors="pt")
         input_values = inputs.input_values.to(self.device)
 
@@ -282,6 +294,49 @@ class ATCEncoder:
                 result[key] = tuple(t.cpu() for t in result[key])
 
         return result
+
+    @torch.no_grad()
+    def encode_batch(
+        self,
+        audio_arrays: List[np.ndarray],
+        sampling_rate: int = 16_000,
+        pad_to_duration_s: float = 30.0,
+    ) -> torch.Tensor:
+        """
+        Encodes a batch of audio arrays into fixed-size representations.
+
+        All arrays are resampled, then padded / truncated to pad_to_duration_s so
+        they share the same length and can be stacked into a single tensor.
+
+        Args:
+            audio_arrays: List of float32 (or int16) mono numpy arrays.
+            sampling_rate: Sampling rate of the input arrays.
+            pad_to_duration_s: Target audio duration in seconds (default 30 s).
+
+        Returns:
+            torch.Tensor of shape (batch, T_fixed, 1024) on CPU.
+        """
+        target_samples = int(pad_to_duration_s * self.target_sampling_rate)
+        padded = []
+        for audio in audio_arrays:
+            audio = audio.astype(np.float32)
+            if sampling_rate != self.target_sampling_rate:
+                resampler = torchaudio.transforms.Resample(sampling_rate, self.target_sampling_rate)
+                audio = resampler(torch.from_numpy(audio).unsqueeze(0)).squeeze().numpy()
+            padded.append(pad_or_truncate(audio, target_samples))
+
+        # Use the feature_extractor directly to avoid Pylance stub limitations on
+        # Wav2Vec2Processor.__call__ kwargs.
+        inputs = self.processor.feature_extractor(  # type: ignore[attr-defined]
+            padded,
+            sampling_rate=self.target_sampling_rate,
+            return_tensors="pt",
+            padding=False,
+        )
+        input_values = inputs.input_values.to(self.device)
+
+        outputs = self.model.wav2vec2(input_values, return_dict=True)
+        return outputs.last_hidden_state.cpu()  # (batch, T_fixed, 1024)
 
     def to(self, device: torch.device) -> "ATCEncoder":
         """Moves the model to the specified device."""
