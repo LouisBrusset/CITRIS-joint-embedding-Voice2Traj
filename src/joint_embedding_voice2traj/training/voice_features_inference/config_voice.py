@@ -19,7 +19,8 @@ class Config:
     BASE_DIR = Path(__file__).parent
     INPUT_DIR = Path("D:/joint_dataset_voice_traj_v2/")
     DATATRAJECTORY_DIR = Path("D:/dataset_joint_voice_trajectory_v1/adsb")
-    OUTPUT_DIR = ROOT_DIR / "results" / "voice_features_inference"
+    #OUTPUT_DIR = ROOT_DIR / "results" / "voice_features_inference"
+    OUTPUT_DIR = Path("D:/joint_dataset_voice_embedding/")
     TEMP_DIR = OUTPUT_DIR / "temp"
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -29,7 +30,8 @@ class Config:
     MAX_AUDIO_SAMPLES: int = int(MAX_AUDIO_DURATION_S * SAMPLE_RATE)  # 480 000
 
     # Model selection: "wav2vec2" or "whisper"
-    MODEL: str = "wav2vec2"
+    #MODEL: str = "wav2vec2"
+    MODEL: str = "whisper"
 
     # Wav2Vec2 settings
     WAV2VEC_MODEL_ID: str = "Jzuluaga/wav2vec2-xls-r-300m-en-atc-uwb-atcc-and-atcosim"
@@ -47,9 +49,16 @@ class Config:
     BATCH_SIZE: int = 8
     SAVE_INTERMEDIATE: bool = True
 
+    # If True: mean-pool over the time dimension → (D,) per sample instead of (T, D).
+    # For Wav2Vec2: also skips zero-padding of short clips (truncation to 30 s still
+    # applies) so only real speech frames contribute to the mean.
+    # For Whisper: Whisper always pads to 30 s internally; mean pool is applied after.
+    TIME_MEAN_POOL: bool = True
+
     @classmethod
     def output_path(cls, tower: str) -> Path:
-        return cls.OUTPUT_DIR / f"{tower}_embeddings_{cls.MODEL}.h5"
+        pool_tag = "meanpooled" if cls.TIME_MEAN_POOL else "nomeanpool"
+        return cls.OUTPUT_DIR / f"{tower}_embeddings_{cls.MODEL}_{pool_tag}.h5"
 
 
 config = Config()

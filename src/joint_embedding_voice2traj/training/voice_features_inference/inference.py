@@ -53,36 +53,67 @@ def _load_whisper_encoder(config: type[Config]) -> object:
 
 # ── per-batch encoding ─────────────────────────────────────────────────────────
 
-def _encode_batch_wav2vec2(encoder, waveforms: torch.Tensor) -> np.ndarray:
+def _encode_batch_wav2vec2(
+    encoder,
+    waveforms: torch.Tensor,
+    original_lengths: torch.Tensor,
+) -> np.ndarray:
     """
-    waveforms : (B, max_audio_samples) float32 tensor (already padded).
-    Returns   : (B, T_fixed, 1024) float32 numpy array.
+    waveforms        : (B, max_audio_samples) float32, already padded by the dataset.
+    original_lengths : (B,) int — samples before zero-padding (capped at max_audio_samples).
+
+    TIME_MEAN_POOL=False → returns (B, T_fixed, 1024)  [full sequence, padded audio]
+    TIME_MEAN_POOL=True  → returns (B, 1024)            [mean over real speech frames only]
     """
-    audio_list: List[np.ndarray] = [waveforms[i].numpy() for i in range(len(waveforms))]
-    # Waveforms are already at 16 kHz and padded — pass sampling_rate=16000,
-    # pad_to_duration_s matching what the dataset already did (no extra padding).
-    embeddings: torch.Tensor = encoder.encode_batch(
-        audio_list,
-        sampling_rate=Config.SAMPLE_RATE,
-        pad_to_duration_s=Config.MAX_AUDIO_DURATION_S,
-    )
-    return embeddings.numpy()
+    if not Config.TIME_MEAN_POOL:
+        audio_list: List[np.ndarray] = [waveforms[i].numpy() for i in range(len(waveforms))]
+        embeddings: torch.Tensor = encoder.encode_batch(
+            audio_list,
+            sampling_rate=Config.SAMPLE_RATE,
+            pad_to_duration_s=Config.MAX_AUDIO_DURATION_S,
+        )
+        return embeddings.numpy()                        # (B, T_fixed, 1024)
+
+    # TIME_MEAN_POOL=True: encode each clip at its real length (no silence padding),
+    # then mean-pool over the actual speech frames.
+    # Wav2Vec2 CNN first kernel = 10; require ≥ 400 samples for a meaningful embedding.
+    _MIN_SAMPLES = 400
+    results = []
+    for i in range(len(waveforms)):
+        n = int(original_lengths[i].item())
+        if n < _MIN_SAMPLES:
+            print(f"\n[warn] clip too short ({n} samples < {_MIN_SAMPLES}), using zero embedding")
+            results.append(np.zeros(Config.WAV2VEC_EMBEDDING_DIM, dtype=np.float32))
+            continue
+        audio = waveforms[i].numpy()[:n]                # strip silence padding
+        out = encoder.encode(audio_array=audio, sampling_rate=Config.SAMPLE_RATE)
+        rep = out["representation"].squeeze(0).numpy()  # (T_i, 1024)
+        results.append(rep.mean(axis=0))                # (1024,)
+    return np.stack(results, axis=0)                    # (B, 1024)
 
 
-def _encode_batch_whisper(encoder, waveforms: torch.Tensor) -> np.ndarray:
+def _encode_batch_whisper(
+    encoder,
+    waveforms: torch.Tensor,
+    **_,  # original_lengths not used — Whisper always pads to 30 s internally
+) -> np.ndarray:
     """
-    waveforms : (B, max_audio_samples) float32 tensor (already padded).
-    Returns   : (B, 1500, d_model) float32 numpy array.
+    waveforms : (B, max_audio_samples) float32.
+
+    TIME_MEAN_POOL=False → returns (B, 1500, d_model)
+    TIME_MEAN_POOL=True  → returns (B, d_model)
+    Whisper always pads to 30 s internally, so original_lengths has no effect here.
     """
     results = []
     for i in range(len(waveforms)):
         audio = waveforms[i].numpy()
-        out = encoder.encode(
-            audio_array=audio,
-            sampling_rate=Config.SAMPLE_RATE,
-        )
-        results.append(out["representation"].numpy())   # (1, 1500, d_model)
-    return np.concatenate(results, axis=0)              # (B, 1500, d_model)
+        out = encoder.encode(audio_array=audio, sampling_rate=Config.SAMPLE_RATE)
+        rep = out["representation"].numpy()              # (1, 1500, d_model)
+        if Config.TIME_MEAN_POOL:
+            results.append(rep.squeeze(0).mean(axis=0)) # (d_model,)
+        else:
+            results.append(rep.squeeze(0))               # (1500, d_model)
+    return np.stack(results, axis=0)                     # (B, d_model) or (B, 1500, d_model)
 
 
 # ── per-tower inference ────────────────────────────────────────────────────────
@@ -114,36 +145,75 @@ def _run_tower(
     n_total = len(loader.dataset)  # type: ignore[arg-type]
     print(f"[inference] {tower}: {n_total} samples → {output_path.name}")
 
-    all_embeddings: List[np.ndarray] = []
+    # Embeddings are streamed to temp .npy files (one per batch) to avoid OOM.
+    # Indices and metadata are tiny and stay in RAM.
+    temp_dir: Path = config.TEMP_DIR / config.MODEL / tower
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_files: List[Path] = []
     all_indices: List[int] = []
     all_metadata: List[bytes] = []
 
-    with torch.no_grad():
-        for batch in tqdm(loader, desc=tower, unit="batch"):
-            waveforms: torch.Tensor = batch["waveform"]
-            indices: List[int] = batch["sample_index"].tolist()
-            meta_jsons: List[str] = batch["metadata_json"]
+    try:
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(tqdm(loader, desc=tower, unit="batch")):
+                waveforms: torch.Tensor = batch["waveform"]
+                original_lengths: torch.Tensor = batch["original_length"]
+                indices: List[int] = batch["sample_index"].tolist()
+                meta_jsons: List[str] = batch["metadata_json"]
 
-            emb = encode_fn(encoder, waveforms)           # (B, T, D)
-            all_embeddings.append(emb)
-            all_indices.extend(indices)
-            all_metadata.extend([m.encode("utf-8") for m in meta_jsons])
+                emb = encode_fn(encoder, waveforms, original_lengths=original_lengths)
 
-    embeddings_arr = np.concatenate(all_embeddings, axis=0)   # (N, T, D)
-    indices_arr = np.array(all_indices, dtype=np.int32)
+                tmp = temp_dir / f"batch_{batch_idx:05d}.npy"
+                np.save(tmp, emb)
+                temp_files.append(tmp)
+                all_indices.extend(indices)
+                all_metadata.extend([m.encode("utf-8") for m in meta_jsons])
 
-    dt_vlen = h5py.special_dtype(vlen=bytes)
-    with h5py.File(output_path, "w") as f:
-        f.create_dataset("embeddings", data=embeddings_arr, compression="gzip", compression_opts=4)
-        f.create_dataset("sample_indices", data=indices_arr)
-        ds_meta = f.create_dataset("metadata_json", shape=(len(all_metadata),), dtype=dt_vlen)
-        for i, m in enumerate(all_metadata):
-            ds_meta[i] = m
-        f.attrs["model"] = config.MODEL
-        f.attrs["max_audio_duration_s"] = config.MAX_AUDIO_DURATION_S
-        f.attrs["embedding_shape"] = list(embeddings_arr.shape)
+        # Assemble final H5 by loading one temp file at a time
+        print(f"[inference] {tower}: writing H5…")
+        D = config.WAV2VEC_EMBEDDING_DIM if config.MODEL == "wav2vec2" else config.WHISPER_EMBEDDING_DIM
+        emb_shape = (n_total, D) if config.TIME_MEAN_POOL else (
+            n_total,
+            config.WAV2VEC_T_FIXED if config.MODEL == "wav2vec2" else config.WHISPER_T_FIXED,
+            D,
+        )
+        indices_arr = np.array(all_indices, dtype=np.int32)
+        dt_vlen = h5py.special_dtype(vlen=bytes)
+        with h5py.File(output_path, "w") as f:
+            ds_emb = f.create_dataset(
+                "embeddings",
+                shape=emb_shape,
+                dtype=np.float32,
+                compression="gzip",
+                compression_opts=4,
+            )
+            f.create_dataset("sample_indices", data=indices_arr)
+            ds_meta = f.create_dataset("metadata_json", shape=(n_total,), dtype=dt_vlen)
+            for i, m in enumerate(all_metadata):
+                ds_meta[i] = m
+            f.attrs["model"] = config.MODEL
+            f.attrs["max_audio_duration_s"] = config.MAX_AUDIO_DURATION_S
+            f.attrs["embedding_shape"] = list(emb_shape)
 
-    print(f"[inference] Saved {embeddings_arr.shape} → {output_path}")
+            ptr = 0
+            for tmp in temp_files:
+                chunk = np.load(tmp)
+                B = chunk.shape[0]
+                ds_emb[ptr:ptr + B] = chunk
+                ptr += B
+                tmp.unlink()
+
+    except Exception:
+        for tmp in temp_files:
+            if tmp.exists():
+                tmp.unlink()
+        raise
+
+    finally:
+        if temp_dir.exists() and not any(temp_dir.iterdir()):
+            temp_dir.rmdir()
+
+    print(f"[inference] Saved {emb_shape} → {output_path}")
 
 
 # ── main entry point ───────────────────────────────────────────────────────────

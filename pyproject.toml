@@ -45,6 +45,11 @@ dependencies = [
     "transformers",
     "faster-whisper",
     "h5py",
+    "umap-learn",
+    "plotly",
+    "nbformat>=4.2.0",
+    "ipympl",
+    "ipywidgets",
 
     # For testing:
     "pytest",

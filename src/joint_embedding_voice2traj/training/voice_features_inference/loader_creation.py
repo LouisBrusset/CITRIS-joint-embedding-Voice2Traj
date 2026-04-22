@@ -60,6 +60,10 @@ class VoiceH5Dataset(Dataset):
         # Normalise int16 → float32
         waveform = raw_wave.astype(np.float32) / 32768.0
 
+        # original_length: actual number of samples, capped at max_audio_samples.
+        # Used downstream to avoid mean-pooling silence padding frames.
+        original_length = min(len(waveform), self.max_audio_samples)
+
         # Pad or truncate to fixed length
         n = len(waveform)
         if n >= self.max_audio_samples:
@@ -85,6 +89,7 @@ class VoiceH5Dataset(Dataset):
 
         return {
             "waveform": torch.from_numpy(waveform),        # (max_audio_samples,)
+            "original_length": original_length,            # samples before padding
             "metadata_json": meta_str,
             "sample_index": int(meta["sample_index"]),
             "source_frequency": meta["source_frequency"],
