@@ -1,0 +1,424 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage[protrusion=false,expansion=false]{microtype}
+\usepackage{parskip}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning,fit,backgrounds}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!70!black,
+    citecolor=green!50!black
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!10},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!50!black},
+    stringstyle=\color{orange!80!black},
+}
+
+\title{\textbf{Apprentissage Bijectif Voix--Trajectoire via RealNVP}\\[0.5em]
+\large Architecture, données synthétiques et résultats d'entraînement}
+\author{CITRIS Joint Embedding Voice2Traj}
+\date{Avril 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Introduction et motivation}
+% ============================================================
+
+La phase d'apprentissage contrastif (voir rapport \texttt{contrastive/}) produit deux projecteurs FFNN qui projettent les embeddings de chaque modalité dans un espace joint commun de dimension 2048. Cet espace est \emph{aligné} : les représentations d'une voix et de la trajectoire correspondante sont proches au sens cosinus.
+
+Cependant, le contrastif n'apprend qu'une direction : \textbf{embedding $\rightarrow$ espace joint}. Il n'existe pas de chemin naturel inverse permettant de partir d'un point de l'espace joint pour retrouver un embedding dans l'espace d'une modalité cible.
+
+\textbf{Objectif de la phase bijective :} entraîner deux \emph{flots normalisant} (RealNVP) — un pour la voix, un pour la trajectoire — qui apprennent la correspondance \textbf{bijective} entre l'espace de chaque modalité et l'espace joint. Ceci permet notamment :
+
+\begin{itemize}
+  \item \textbf{Voice $\rightarrow$ Joint $\rightarrow$ Traj} : à partir d'un enregistrement vocal, produire un embedding de trajectoire cohérent.
+  \item \textbf{Traj $\rightarrow$ Joint $\rightarrow$ Voice} : sens inverse.
+  \item \textbf{Interpolation} : explorer l'espace joint et décoder dans chaque modalité.
+\end{itemize}
+
+La bijectivité garantit que chaque point de l'espace joint correspond à exactement un point dans l'espace de chaque modalité, et vice versa — propriété impossibble à obtenir avec un simple FFNN.
+
+% ============================================================
+\section{Architecture RealNVP}
+% ============================================================
+
+\subsection{Principe des flots normalisants}
+
+Un flot normalisant est une transformation bijective $f : \mathcal{X} \rightarrow \mathcal{Z}$ paramétrée par un réseau de neurones, telle que $f$ et $f^{-1}$ soient toutes deux calculables efficacement. RealNVP (\textit{Real-valued Non-Volume Preserving}) repose sur des \emph{couches d'affinité couplées} :
+
+\begin{align}
+  \mathbf{y}_{1:d} &= \mathbf{x}_{1:d} \\
+  \mathbf{y}_{d+1:D} &= \mathbf{x}_{d+1:D} \odot \exp(s(\mathbf{x}_{1:d})) + t(\mathbf{x}_{1:d})
+\end{align}
+
+où $s$ et $t$ sont des MLP arbitraires (les \emph{conditioneurs}). L'inverse est trivial :
+\[
+  \mathbf{x}_{d+1:D} = (\mathbf{y}_{d+1:D} - t(\mathbf{y}_{1:d})) \odot \exp(-s(\mathbf{y}_{1:d}))
+\]
+
+En alternant des masques complémentaires sur plusieurs blocs, toutes les dimensions sont progressivement transformées.
+
+\subsection{Architecture \texttt{DirectionalRealNVP}}
+
+Notre implémentation (\texttt{DirectionalRealNVP}) ajoute une gestion explicite des espaces de dimensions différentes. Les deux flots opèrent toujours à la dimension maximale $D_{\max} = \texttt{JOINT\_DIM} = 2048$ : l'espace de plus petite dimension est \emph{zero-paddé} jusqu'à $D_{\max}$.
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, fill=blue!10, minimum width=3.2cm, minimum height=0.9cm, align=center, font=\small},
+  joint/.style={draw, rounded corners, fill=orange!20, minimum width=3.2cm, minimum height=0.9cm, align=center, font=\small},
+  arr/.style={->, thick},
+  inv/.style={->, thick, dashed},
+]
+
+% Voice RealNVP
+\node[box] (ve) at (0, 0) {Voice emb\\1280D};
+\node[joint] (vj) at (5, 0) {Joint space\\2048D};
+\node[box, fill=purple!15] (nvpv) at (2.5, 0) {\texttt{voice\_realnvp}\\RealNVP @ 2048D};
+
+\draw[arr] (ve) -- (nvpv) node[midway,above,font=\scriptsize] {zero-pad};
+\draw[arr] (nvpv) -- (vj) node[midway,above,font=\scriptsize] {forward};
+\draw[inv] (vj) -- (nvpv) node[midway,below,font=\scriptsize] {inverse};
+\draw[inv] (nvpv) -- (ve) node[midway,below,font=\scriptsize] {truncate};
+
+% Traj RealNVP
+\node[box] (te) at (0, -2.5) {Traj emb\\1792D};
+\node[joint] (tj) at (5, -2.5) {Joint space\\2048D};
+\node[box, fill=green!15] (nvpt) at (2.5, -2.5) {\texttt{traj\_realnvp}\\RealNVP @ 2048D};
+
+\draw[arr] (te) -- (nvpt) node[midway,above,font=\scriptsize] {zero-pad};
+\draw[arr] (nvpt) -- (tj) node[midway,above,font=\scriptsize] {forward};
+\draw[inv] (tj) -- (nvpt) node[midway,below,font=\scriptsize] {inverse};
+\draw[inv] (nvpt) -- (te) node[midway,below,font=\scriptsize] {truncate};
+
+% Cross-modal arrow
+\draw[<->, thick, red!70] (vj) -- (tj) node[midway,right,font=\scriptsize,red!70] {$\mathcal{L}_{\text{cross}}$};
+
+\end{tikzpicture}
+\end{center}
+
+\paragraph{Hyperparamètres RealNVP}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Paramètre & Valeur \\
+\midrule
+\texttt{N\_BLOCKS} & 8 couches de couplage \\
+\texttt{HIDDEN\_DIMS} & [256, 256] \\
+\texttt{USE\_ACTNORM} & True \\
+\texttt{USE\_TANH} & True \\
+Dimension de travail & 2048 (= \texttt{JOINT\_DIM}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Choix du sens de zero-padding.} Le padding est appliqué côté \emph{sortie} (espace de petite dimension), pas côté entrée. Ainsi les conditioneurs $s$ et $t$ reçoivent toujours un vecteur d'entrée pleinement informatif (1280D ou 1792D), évitant que des zéros uninformatifs ne polluent les activations.
+
+% ============================================================
+\section{Données d'entraînement et génération synthétique}
+% ============================================================
+
+\subsection{Problème des données réelles}
+
+Les données réelles appariées (voix, trajectoire) sont limitées en nombre. De plus, le FFNN contrastif ne couvre que la région de l'espace d'embedding effectivement observée dans les enregistrements. Pour que les RealNVP apprennent une bijection \emph{globale} plutôt que locale, il faut densifier la couverture de l'espace d'embedding.
+
+\subsection{Pipeline de génération}
+
+\begin{enumerate}
+  \item \textbf{Chargement des paires réelles} : embeddings voix (1280D, Whisper mean-pooled) et trajectoire (1792D = 14 × 128, MAE encoder flattened), appariés par \texttt{sample\_index}.
+  \item \textbf{Génération uniforme} : $N_{\text{uniform}} = 20\,000$ points tirés uniformément dans la \emph{bounding box} per-dimension des embeddings réels.
+  \item \textbf{Bruit gaussien} : $N_{\text{noise}} = 20\,000$ points obtenus en ajoutant un bruit gaussien centré autour d'échantillons réels aléatoires, avec $\sigma_d = 0.5 \times \text{std}_d$.
+  \item \textbf{Projection FFNN} : chaque embedding synthétique passe par les projecteurs FFNN contrastifs gelés pour obtenir sa cible dans l'espace joint.
+\end{enumerate}
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Source & Voix & Trajectoire \\
+\midrule
+Réel (appariés) & $N_{\text{real}}$ & $N_{\text{real}}$ \\
+Synthétique uniforme & 20\,000 & 20\,000 \\
+Synthétique bruité & 20\,000 & 20\,000 \\
+\midrule
+\textbf{Total} & $N_{\text{real}} + 40\,000$ & $N_{\text{real}} + 40\,000$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Les lignes réelles sont placées en tête des tableaux de données ; l'index \texttt{n\_real} permet de distinguer paires réelles et samples synthétiques lors du calcul de la perte cross-modale.
+
+% ============================================================
+\section{Fonction de perte}
+% ============================================================
+
+\subsection{Composantes}
+
+La perte totale combine trois termes :
+
+\subsubsection{Perte de reconstruction forward ($\mathcal{L}_{\text{fwd}}$)}
+
+Pour chaque modalité $m \in \{\text{voice}, \text{traj}\}$ :
+\[
+  \mathcal{L}^m_{\text{fwd}} = \text{MSE}\!\left(f_m(\mathbf{e}_m),\; \mathbf{j}_m\right)
+\]
+où $f_m$ est le RealNVP de la modalité $m$, $\mathbf{e}_m$ l'embedding d'entrée et $\mathbf{j}_m$ la cible dans l'espace joint produite par le FFNN gelé.
+
+\subsubsection{Perte de reconstruction backward ($\mathcal{L}_{\text{bwd}}$)}
+
+\[
+  \mathcal{L}^m_{\text{bwd}} = \text{MSE}\!\left(f_m^{-1}(\mathbf{j}_m),\; \mathbf{e}_m\right)
+\]
+Cette perte garantit que l'inverse est aussi appris correctement — propriété essentielle pour l'inférence cross-modale.
+
+\subsubsection{Perte cross-modale ($\mathcal{L}_{\text{cross}}$)}
+
+Calculée uniquement sur les $N_{\text{real}}$ paires réelles appariées :
+\[
+  \mathcal{L}_{\text{cross}} = \text{MSE}\!\left(f_{\text{voice}}(\mathbf{e}_{\text{voice}}),\; f_{\text{traj}}(\mathbf{e}_{\text{traj}})\right)
+\]
+Ce terme force les deux RealNVP à placer les représentations d'une même scène au même point de l'espace joint, rendant cohérente la traduction cross-modale \textbf{voice $\rightarrow$ joint $\rightarrow$ traj}.
+
+\subsection{Perte totale}
+
+\[
+  \mathcal{L} = \lambda_{\text{fwd}}\left(\mathcal{L}^{\text{voice}}_{\text{fwd}} + \mathcal{L}^{\text{traj}}_{\text{fwd}}\right)
+             + \lambda_{\text{bwd}}\left(\mathcal{L}^{\text{voice}}_{\text{bwd}} + \mathcal{L}^{\text{traj}}_{\text{bwd}}\right)
+             + \lambda_{\text{cross}} \cdot \mathcal{L}_{\text{cross}}
+\]
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Hyperparamètre & Valeur \\
+\midrule
+$\lambda_{\text{fwd}}$ & 0.5 \\
+$\lambda_{\text{bwd}}$ & 0.5 \\
+$\lambda_{\text{cross}}$ & 0.1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Rôle de chaque terme}
+
+\begin{itemize}
+  \item \textbf{Forward} : apprend la bijection dans le sens embedding $\rightarrow$ joint, supervisée par le FFNN.
+  \item \textbf{Backward} : apprend la bijection dans le sens joint $\rightarrow$ embedding, nécessaire pour decoder depuis l'espace joint.
+  \item \textbf{Cross-modal} : aligne les représentations des deux modalités dans l'espace joint sur les paires réelles. Sans ce terme, les deux RealNVP peuvent converger vers des régions disjointes de l'espace joint, rendant la traduction incohérente.
+\end{itemize}
+
+% ============================================================
+\section{Entraînement}
+% ============================================================
+
+\subsection{Configuration}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Paramètre & Valeur \\
+\midrule
+Optimiseur & AdamW \\
+Learning rate initial & $10^{-4}$ \\
+Weight decay & $10^{-4}$ \\
+Batch size & 256 \\
+Gradient clipping & 1.0 \\
+\midrule
+Early stopping patience & 20 époques \\
+LR scheduler patience & 7 époques \\
+LR factor & 0.5 \\
+LR minimal & $10^{-6}$ \\
+\midrule
+Époques max & 200 \\
+Val fraction & 10\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Progression de la perte}
+
+Le tableau ci-dessous résume la progression de la perte totale (train et validation) sur les 21 premières époques disponibles :
+
+\begin{center}
+\begin{tabular}{rrrr}
+\toprule
+Époque & Train total & Val total & LR \\
+\midrule
+1  & 0.3298 & 0.2420 & $10^{-4}$ \\
+2  & 0.2319 & 0.2233 & $10^{-4}$ \\
+5  & 0.1912 & 0.1886 & $10^{-4}$ \\
+10 & 0.1695 & 0.1701 & $10^{-4}$ \\
+15 & 0.1583 & 0.1607 & $10^{-4}$ \\
+20 & 0.1510 & 0.1549 & $10^{-4}$ \\
+21 & 0.1495 & 0.1541 & $10^{-4}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+La perte décroît régulièrement ; train et validation restent très proches (écart $< 0.005$ à l'époque 21), signe d'absence d'overfitting grâce aux données synthétiques. Le modèle n'a pas encore convergé à l'époque 21 — l'entraînement continue.
+
+\subsection{Décomposition par terme de perte}
+
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+Terme & Train ep.1 & Train ep.10 & Train ep.21 & Val ep.21 \\
+\midrule
+Voice total & 0.0425 & 0.00467 & 0.00381 & 0.00382 \\
+\quad fwd & 0.0822 & 0.00737 & 0.00592 & 0.00595 \\
+\quad bwd & 0.00275 & 0.00197 & 0.00170 & 0.00168 \\
+Traj total & 0.2868 & 0.1648 & 0.1456 & 0.1503 \\
+\quad fwd & 0.5413 & 0.3047 & 0.2670 & 0.2764 \\
+\quad bwd & 0.0323 & 0.0249 & 0.0242 & 0.0242 \\
+Cross-modal & 0.00498 & 0.000248 & 0.000529 & 0.000493 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Plusieurs observations importantes émergent de cette décomposition :
+
+\paragraph{Voice converge nettement plus vite que Traj.} Dès l'époque 10, la perte voice totale est 35× plus petite que la perte traj totale (0.0047 vs 0.165). Ce phénomène s'explique par la différence de dimensionnalité effective :
+
+\begin{itemize}
+  \item L'embedding voix (1280D, Whisper) encode principalement le \emph{contenu sémantique} de la parole — un espace sémantique relativement compact.
+  \item L'embedding trajectoire (1792D = 14 × 128) encode une séquence temporelle de représentations à haute dimension, avec des corrélations complexes entre timesteps et features spatiales.
+  \item Le padding de 256 zéros côté trajectoire (1792D → 2048D) introduit une discontinuité structurelle que le RealNVP doit apprendre à ignorer.
+\end{itemize}
+
+\paragraph{La perte backward est systématiquement plus basse que la forward.} Cela indique que la direction joint $\rightarrow$ embedding (backward) est apprise plus facilement, probablement parce que le FFNN contrastif est lui-même lisse et régulier dans cette direction.
+
+\paragraph{La perte cross-modale converge très rapidement.} Elle passe de 0.005 à 0.00025 en 10 époques. Ce terme de régularisation est bien contraint par les paires réelles appariées.
+
+% ============================================================
+\section{Courbes de perte}
+% ============================================================
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{../../results/bijective_training/progress/loss_curves_epoch_0010.png}
+  \caption{Courbes de perte à l'époque 10. La décomposition par terme (voice fwd, voice bwd, traj fwd, traj bwd, cross-modal) révèle que la trajectoire domine la perte totale.}
+  \label{fig:loss10}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{../../results/bijective_training/progress/loss_curves_epoch_0020.png}
+  \caption{Courbes de perte à l'époque 20. La convergence se poursuit régulièrement. Train et val restent très proches.}
+  \label{fig:loss20}
+\end{figure}
+
+% ============================================================
+\section{Analyse : pourquoi la reconstruction voix est-elle meilleure ?}
+% ============================================================
+
+La supériorité de la reconstruction voix sur la trajectoire s'explique par plusieurs facteurs structurels :
+
+\subsection{Dimensionnalité intrinsèque}
+
+L'embedding Whisper (1280D) est un espace sémantique dense où chaque dimension porte une information linguistique compacte. La variance effective est concentrée sur un petit nombre de directions principales.
+
+L'embedding trajectoire (1792D) est le \emph{flatten} de 14 representations temporelles indépendantes de 128D chacune. La structure temporelle génère des corrélations complexes que le RealNVP doit apprendre à modéliser simultanément.
+
+\subsection{Padding asymétrique}
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Modalité & Dim embedding & Dim joint & Padding & Ratio padding \\
+\midrule
+Voix & 1280D & 2048D & 768D & 37.5\% \\
+Trajectoire & 1792D & 2048D & 256D & 12.5\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Paradoxalement, la voix a un padding \emph{plus grand} (37.5\%) mais converge \emph{mieux}. Ceci confirme que le facteur limitant pour la trajectoire est bien sa complexité intrinsèque, non le padding.
+
+\subsection{Régularité du FFNN cible}
+
+La cible des RealNVP est la sortie du FFNN contrastif. Ce FFNN opère sur des distributions très différentes :
+\begin{itemize}
+  \item Whisper produit des embeddings normalisés et concentrés autour d'une sphère — le FFNN voix opère sur une distribution régulière.
+  \item L'encoder MAE produit des embeddings temporels avec une forte variabilité inter-séquences — le FFNN trajectoire mappe un espace plus hétérogène.
+\end{itemize}
+
+% ============================================================
+\section{Inférence cross-modale}
+% ============================================================
+
+Une fois entraînés, les deux RealNVP permettent la traduction cross-modale :
+
+\subsection{Voice $\rightarrow$ Trajectoire}
+
+\[
+  \mathbf{e}_{\text{voice}} \xrightarrow{f_{\text{voice}}} \mathbf{j} \xrightarrow{f_{\text{traj}}^{-1}} \mathbf{e}_{\text{traj}}
+\]
+
+\begin{enumerate}
+  \item L'embedding voix $\mathbf{e}_{\text{voice}} \in \mathbb{R}^{1280}$ est zero-paddé à 2048D.
+  \item Le \texttt{voice\_realnvp} (forward) le projette dans l'espace joint $\mathbf{j} \in \mathbb{R}^{2048}$.
+  \item Le \texttt{traj\_realnvp} (inverse) décode $\mathbf{j}$ en $\mathbf{e}_{\text{traj}} \in \mathbb{R}^{1792}$.
+  \item L'embedding trajectoire prédit peut être utilisé directement ou passé au décodeur MAE.
+\end{enumerate}
+
+\subsection{Qualité attendue}
+
+La qualité de la traduction dépend de la qualité de l'alignement cross-modal dans l'espace joint. À l'époque 21, la perte cross-modale est de 0.00053, ce qui indique que les deux RealNVP placent bien les paires appariées au même point. Néanmoins, l'erreur de reconstruction trajectoire (perte forward 0.267) reste relativement élevée, ce qui implique que la précision de décodage côté trajectoire est le facteur limitant de la chaîne complète.
+
+% ============================================================
+\section{Perspectives}
+% ============================================================
+
+\begin{itemize}
+  \item \textbf{Continuer l'entraînement} : le modèle est toujours en cours de convergence à l'époque 21. Les 200 époques prévues sont loin d'être atteintes.
+  \item \textbf{Augmenter le nombre de blocs} : passer de 8 à 12 blocs de couplage pourrait améliorer l'expressivité du flot, en particulier pour la trajectoire.
+  \item \textbf{Évaluation quantitative} : une fois l'entraînement terminé, mesurer la qualité de la traduction voice $\rightarrow$ traj en termes de MSE dans l'espace joint et de corrélation avec les trajectoires ground truth.
+  \item \textbf{Visualisation UMAP} : projeter en 2D les embeddings voice, traj, et leurs images dans l'espace joint pour vérifier visuellement l'alignement cross-modal.
+  \item \textbf{Chaîne complète} : évaluer la prédiction next-step en utilisant les latents produits par le chemin voice $\rightarrow$ joint $\rightarrow$ recon\_head (Path B dans le rapport \texttt{next\_step\_prediction/}).
+\end{itemize}
+
+% ============================================================
+\section{Résumé}
+% ============================================================
+
+\begin{center}
+\begin{tabular}{p{4cm}p{9cm}}
+\toprule
+\textbf{Composant} & \textbf{Description} \\
+\midrule
+Architecture & 2 × RealNVP (8 blocs, hidden [256,256]), opérant à 2048D \\
+Données & Réelles + 40\,000 synthétiques par modalité (uniforme + bruit gaussien) \\
+Supervision & FFNN contrastif gelé comme oracle de l'espace joint \\
+Perte & $\lambda_{\text{fwd}}\mathcal{L}_{\text{fwd}} + \lambda_{\text{bwd}}\mathcal{L}_{\text{bwd}} + \lambda_{\text{cross}}\mathcal{L}_{\text{cross}}$ \\
+Statut & 21 époques / 200, perte totale 0.1495 (train) / 0.1541 (val) \\
+Observation principale & Voice converge 35× plus vite que trajectoire (complexité intrinsèque) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}

@@ -1,0 +1,603 @@
+% ============================================================
+%  Rapport — Espace latent des communications ATC (voix)
+%  CITRIS Joint Embedding Voice2Traj — Avril 2026
+% ============================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage[protrusion=false,expansion=false]{microtype}
+\usepackage{parskip}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{rotating}
+
+\definecolor{rowgray}{gray}{0.93}
+\definecolor{headblue}{rgb}{0.20,0.35,0.60}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!70!black,
+    citecolor=green!50!black
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!10},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!50!black},
+    stringstyle=\color{orange!80!black},
+}
+
+\newcommand{\figpath}[2]{../../results/voice_features_projections/#1/#2}
+\newcommand{\W}{\textsc{Whisper}}
+\newcommand{\WW}{\textsc{Wav2Vec2}}
+
+\title{\textbf{Analyse de l'espace latent des communications ATC}\\[0.4em]
+\large Projection UMAP des embeddings vocaux — Whisper vs Wav2Vec2}
+\author{CITRIS Joint Embedding Voice2Traj}
+\date{Avril 2026}
+
+% ============================================================
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Introduction et objectifs}
+% ============================================================
+
+Ce rapport documente l'analyse exploratoire des \textbf{représentations latentes} des communications radio ATC (\textit{Air Traffic Control}) extraites par deux encodeurs de parole : \W{} large-v3 et \WW{}-XLS-R-300M. L'objectif est de comprendre la structure géométrique de ces espaces avant toute tentative d'alignement avec les trajectoires ADS-B.
+
+Les questions posées sont :
+\begin{itemize}
+  \item Les embeddings vocaux se regroupent-ils naturellement par tour de contrôle ?
+  \item L'espace latent encode-t-il des informations sémantiques (mots-clés, phase de vol) ?
+  \item Quel encodeur produit la meilleure séparabilité inter-tours ?
+  \item Observe-t-on une corrélation entre la structure de l'espace latent et les propriétés des trajectoires (altitude, phase de vol, sens du virage) ?
+\end{itemize}
+
+La réponse à ces questions conditionne le choix de l'encodeur vocal pour la suite du projet et valide la pertinence des paires voix–trajectoire pour l'apprentissage contrastif.
+
+% ============================================================
+\section{Données et pipeline d'analyse}
+% ============================================================
+
+\subsection{Corpus ATC}
+
+Le corpus est constitué de 52\,285 clips audio ATC répartis sur \textbf{8 fréquences radio} de la baie de San Francisco, couvrant les phases de décollage, d'approche et de contrôle en route. Chaque clip est associé à une trajectoire ADS-B synchronisée de 14 pas de temps.
+
+\begin{table}[H]
+\centering
+\caption{Distribution des échantillons par tour de contrôle}
+\label{tab:distribution}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Tour de contrôle} & \textbf{N échantillons} & \textbf{\% du total} \\
+\midrule
+\rowcolor{rowgray} ksfo\_koak\_norcal\_dep & 21\,102 & 40.4\% \\
+ksfo\_norcal\_app2\_l       & 12\,954 & 24.8\% \\
+\rowcolor{rowgray} koak\_del\_gnd\_twr      &  7\,701 & 14.7\% \\
+ksjc\_twr2                  &  5\,875 & 11.2\% \\
+\rowcolor{rowgray} koak\_norcal\_app        &  3\,706 &  7.1\% \\
+ksjc\_del\_gnd              &    580  &  1.1\% \\
+\rowcolor{rowgray} ksfo\_del\_gnd\_alt\_\_twr\_alt\_\_2 & 254 & 0.5\% \\
+knuq\_gnd\_twr              &    113  &  0.2\% \\
+\midrule
+\textbf{Total}              & \textbf{52\,285} & \textbf{100\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La distribution est très déséquilibrée : les deux tours KSFO-departure et KSFO-approach concentrent à eux seuls 65\% du corpus, tandis que KNUQ (Moffett Field) ne contribue que 113 clips.
+
+\subsection{Encodeurs vocaux}
+
+\begin{table}[H]
+\centering
+\caption{Paramètres des encodeurs de parole}
+\label{tab:encoders}
+\begin{tabular}{lll}
+\toprule
+\textbf{Paramètre} & \textbf{Whisper large-v3} & \textbf{Wav2Vec2-XLS-R-300M} \\
+\midrule
+Identifiant HuggingFace & \texttt{openai/whisper-large-v3} & \texttt{Jzuluaga/wav2vec2-xls-r-300m} \\
+Domaine de fine-tuning & ATC (ATCOSIM + UWB) & Générique + ATC \\
+Dimension de sortie ($D$) & 1\,280 & 1\,024 \\
+Longueur audio maximale & 30 s & 30 s \\
+Pooling temporel & Mean-pool sur séquence complète & Mean-pool sur frames réelles \\
+Fenêtre STFT / CNN stride & Fixe (1\,500 frames) & Variable ($\approx$ 1\,499 frames) \\
+Taux d'échantillonnage & 16\,000 Hz & 16\,000 Hz \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le pooling temporel (\textit{mean-pooling}) réduit chaque clip à un vecteur fixe de dimension $D$, quel que soit sa durée. Pour Wav2Vec2, le pooling n'inclut que les frames réelles (hors padding silencieux), évitant ainsi la dilution de l'embedding par les zéros.
+
+\subsection{Pipeline UMAP}
+
+\begin{enumerate}
+  \item Inférence : chaque clip audio est encodé en un vecteur $\mathbf{e} \in \mathbb{R}^D$ par l'encodeur sélectionné.
+  \item Concaténation : tous les vecteurs de toutes les tours sont empilés en une matrice $E \in \mathbb{R}^{N \times D}$.
+  \item Projection UMAP 2D avec les hyperparamètres du Tableau~\ref{tab:umap_params}.
+  \item Visualisation et analyse des coordonnées 2D.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Hyperparamètres UMAP}
+\label{tab:umap_params}
+\begin{tabular}{ll}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} \\
+\midrule
+\texttt{n\_neighbors}   & 15 \\
+\texttt{min\_dist}      & 0.1 \\
+\texttt{metric}         & cosinus \\
+\texttt{n\_components}  & 2 \\
+\texttt{random\_state}  & 42 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La \textbf{métrique cosinus} est adaptée aux embeddings de transformeurs : ces vecteurs sont comparés par direction plutôt que par magnitude. La valeur \texttt{n\_neighbors=15} favorise la préservation de la structure locale (clusters proches), tandis que \texttt{min\_dist=0.1} autorise un certain compactage intra-cluster.
+
+% ============================================================
+\section{Statistiques descriptives du corpus}
+% ============================================================
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{stats_descriptives.png}}
+    \caption{Statistiques descriptives (Whisper)}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{stats_descriptives.png}}
+    \caption{Statistiques descriptives (Wav2Vec2)}
+  \end{subfigure}
+  \caption{Distribution du nombre d'échantillons par tour (gauche), durée audio (centre) et activité UTC (droite). Ces statistiques sont identiques pour les deux modèles car elles reflètent le corpus, pas les embeddings.}
+  \label{fig:stats_desc}
+\end{figure}
+
+\textbf{Durée audio.} La durée des clips varie de moins d'une seconde à plus de 30 secondes (troncature à 30\,s par le pipeline). La distribution est à queue lourde : la majorité des clips dure entre 2 et 15 secondes, avec quelques communications plus longues (échanges doubles, instructions complexes). Cette hétérogénéité est gérée par le mean-pooling, qui produit un embedding de dimension fixe indépendamment de la durée.
+
+\textbf{Activité UTC.} L'activité est concentrée entre 14h et 04h UTC (6h--20h heure locale Californie), avec un pic en fin d'après-midi. Cette structure circadienne pourrait être partiellement encodée dans les embeddings via les différences de trafic et de phraséologie entre heures de pointe et heures creuses.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{stats_traffic.png}}
+    \caption{Diversité du trafic (Whisper)}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{stats_traffic.png}}
+    \caption{Diversité du trafic (Wav2Vec2)}
+  \end{subfigure}
+  \caption{Distribution des types de communication (\texttt{unit\_type} : paire contrôleur/pilote vs communication unique) et nombre d'appareils distincts (ICAO24) par tour.}
+  \label{fig:stats_traffic}
+\end{figure}
+
+% ============================================================
+\section{Analyse du vocabulaire ATC}
+% ============================================================
+
+\begin{table}[H]
+\centering
+\caption{Statistiques de vocabulaire par tour (mots vides exclus)}
+\label{tab:vocab}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Tour} & \textbf{Tokens} & \textbf{Types distincts} & \textbf{TTR} \\
+\midrule
+\rowcolor{rowgray} ksfo\_koak\_norcal\_dep      & 159\,747 & 1\,788 & 0.011 \\
+ksfo\_norcal\_app2\_l            & 106\,448 & 1\,234 & 0.012 \\
+\rowcolor{rowgray} koak\_del\_gnd\_twr           &  72\,306 & 1\,345 & 0.019 \\
+ksjc\_twr2                       &  58\,032 &   903  & 0.016 \\
+\rowcolor{rowgray} koak\_norcal\_app             &  29\,830 & 1\,026 & 0.034 \\
+ksjc\_del\_gnd                   &   6\,242 &   389  & 0.062 \\
+\rowcolor{rowgray} ksfo\_del\_gnd\_alt\_\_twr\_alt\_\_2 & 3\,113 & 334 & 0.107 \\
+knuq\_gnd\_twr                   &   1\,066 &   207  & 0.194 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le \textbf{TTR} (\textit{Type-Token Ratio}) mesure la richesse lexicale. Les tours à fort trafic (KSFO-dep, KSFO-app) ont un TTR très bas ($<0.02$) : le vocabulaire ATC est hautement formulaïque et répétitif. Les tours de plus petite taille (KNUQ, KSFO-ground) montrent un TTR plus élevé, artefact statistique dû à la plus petite taille du corpus.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{vocab_per_tower.png}}
+    \caption{Top-20 mots (Whisper)}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{vocab_per_tower.png}}
+    \caption{Top-20 mots (Wav2Vec2)}
+  \end{subfigure}
+  \caption{Les 20 mots les plus fréquents par tour de contrôle (mots vides et hésitations retirés). Les deux encodeurs utilisent les mêmes transcriptions ; les figures sont identiques.}
+  \label{fig:vocab}
+\end{figure}
+
+Les mots dominants reflètent bien la spécialité de chaque tour : les tours de départ (\texttt{norcal\_dep}) emploient fréquemment « climb », « flight level », « contact » ; les tours d'approche (\texttt{norcal\_app}) utilisent « descend », « cleared », « ILS » ; les tours au sol (\texttt{del\_gnd}) emploient « taxi », « runway », « hold short ». Cette différenciation lexicale est une hypothèse forte pour expliquer une éventuelle séparation des clusters dans l'espace latent.
+
+% ============================================================
+\section{Qualité de l'espace latent : métriques quantitatives}
+% ============================================================
+
+\subsection{Score de Silhouette et pureté KNN}
+
+Deux métriques évaluent si les tours de contrôle forment des clusters bien séparés dans l'espace 2D UMAP :
+
+\begin{itemize}
+  \item \textbf{Score de Silhouette} : mesure la cohésion intra-cluster et la séparation inter-cluster dans $[-1, +1]$. Un score négatif indique que les points sont en moyenne plus proches de l'autre cluster que du leur.
+  \item \textbf{Pureté KNN} ($K=15$) : fraction des $K$ plus proches voisins appartenant à la même tour. Valeur aléatoire $\approx 1/8 = 0.125$ (8 tours équiprobables).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Métriques globales de qualité de l'espace latent (UMAP 2D)}
+\label{tab:quality}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Métrique} & \textbf{Whisper large-v3} & \textbf{Wav2Vec2-XLS-R-300M} \\
+\midrule
+Score de Silhouette (euclidien) & $-0.135$ & $-0.182$ \\
+Pureté KNN ($K=15$) & $0.625$ & $0.685$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Les deux scores sont en apparente contradiction : Whisper obtient un meilleur score de Silhouette ($-0.135 > -0.182$) alors que Wav2Vec2 affiche une meilleure pureté KNN ($0.685 > 0.625$). Ces résultats s'expliquent par la différence de géométrie des deux projections UMAP :
+
+\begin{itemize}
+  \item \W{} produit un espace plus \textit{lisse} (clusters moins compacts mais transitions plus douces), ce qui favorise la cohésion locale mesurée par la Silhouette.
+  \item \WW{} forme des clusters plus \textit{nets} et séparés visuellement, d'où une pureté KNN plus élevée, mais les clusters d'une même tour étant plus éloignés les uns des autres, la Silhouette globale est plus basse.
+\end{itemize}
+
+\subsection{Pureté KNN par tour}
+
+\begin{table}[H]
+\centering
+\caption{Pureté KNN ($K=15$) par tour de contrôle}
+\label{tab:knn_tower}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Tour} & \textbf{Whisper} & \textbf{Wav2Vec2} \\
+\midrule
+\rowcolor{rowgray} ksfo\_koak\_norcal\_dep             & 0.724 & 0.758 \\
+ksjc\_twr2                            & 0.669 & 0.721 \\
+\rowcolor{rowgray} ksfo\_norcal\_app2\_l               & 0.610 & 0.653 \\
+koak\_del\_gnd\_twr                   & 0.545 & 0.701 \\
+\rowcolor{rowgray} koak\_norcal\_app                   & 0.324 & 0.384 \\
+ksjc\_del\_gnd                        & 0.224 & 0.353 \\
+\rowcolor{rowgray} ksfo\_del\_gnd\_alt\_\_twr\_alt\_\_2 & 0.129 & 0.444 \\
+knuq\_gnd\_twr                        & 0.021 & 0.057 \\
+\bottomrule
+\multicolumn{3}{l}{\small \textit{Référence aléatoire : $\approx 0.125$ (8 tours équiprobables)}} \\
+\end{tabular}
+\end{table}
+
+\textbf{Observations clés :}
+\begin{itemize}
+  \item Les tours à fort volume (ksfo\_koak\_norcal\_dep, ksjc\_twr2) obtiennent systématiquement les meilleures puretés. Le volume de données permet à l'encodeur de capturer des motifs récurrents spécifiques à ces fréquences.
+  \item \texttt{knuq\_gnd\_twr} (113 clips) est pratiquement indiscernable dans les deux espaces latents (pureté $\approx 0.02$--$0.06$), à peine au-dessus du hasard. Le manque de données est la cause principale.
+  \item Wav2Vec2 surpasse systématiquement Whisper tour par tour, avec un écart particulièrement net pour \texttt{ksfo\_del\_gnd\_alt\_\_twr\_alt\_\_2} ($+0.315$) et \texttt{koak\_del\_gnd\_twr} ($+0.156$).
+  \item La corrélation entre volume de données et pureté KNN ($r \approx 0.85$) suggère que les deux encodeurs encodent des patterns tour-spécifiques de manière croissante avec le volume.
+\end{itemize}
+
+% ============================================================
+\section{Visualisations UMAP}
+% ============================================================
+
+\subsection{Projection colorée par tour}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_by_tower.png}}
+    \caption{Whisper large-v3}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{umap_by_tower.png}}
+    \caption{Wav2Vec2-XLS-R-300M}
+  \end{subfigure}
+  \caption{UMAP 2D coloré par tour de contrôle. Chaque point représente un clip audio (52\,285 au total). Les deux projections révèlent une structure partielle : certaines tours forment des régions préférentielles, mais les clusters se chevauchent significativement.}
+  \label{fig:umap_tower}
+\end{figure}
+
+Les deux projections partagent une architecture commune : une masse centrale dense entourée de régions plus périphériques. Les grandes tours (KSFO-dep, KSFO-app) dominent la masse centrale par leur volume, tandis que des tours spécialisées (KNUQ, KSJC-gnd) tendent à s'en éloigner légèrement.
+
+L'espace de Wav2Vec2 (Figure~\ref{fig:umap_tower}b) présente une structure plus fibreuse et filamentaire, caractéristique d'un encodeur dont les représentations sont davantage contraintes par la phonétique. L'espace Whisper est plus diffus mais révèle davantage de sous-structures à fine granularité, probablement liées à la sémantique des transcriptions implicitement encodées.
+
+\subsection{Présence de mots-clés dans les transcriptions}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_by_keyword.png}}
+    \caption{Whisper — mots-clés}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{umap_by_keyword.png}}
+    \caption{Wav2Vec2 — mots-clés}
+  \end{subfigure}
+  \caption{UMAP coloré par présence de mots-clés ATC : « right », « left », « maintain », « climb ». Gris = mot absent ; couleur = clips contenant le mot-clé.}
+  \label{fig:umap_keywords}
+\end{figure}
+
+\textbf{Hypothèse testée :} si l'encodeur capture la sémantique plutôt que seulement l'acoustique, les clips contenant un même mot-clé devraient se regrouper dans l'espace UMAP.
+
+\textbf{Résultats :} on observe une légère concentration spatiale des clips contenant « climb » et « maintain » dans les deux espaces, ce qui est cohérent avec leur usage préférentiel dans les tours de départ/montée. Les mots directionnels (« right », « left ») sont plus dispersés, reflétant leur usage universel dans tous les contextes ATC. La concentration est cependant modérée, suggérant que l'information sémantique est encodée de manière distribuée plutôt que localisée.
+
+\subsection{Carte de densité KDE}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_kde.png}}
+    \caption{Whisper}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{umap_kde.png}}
+    \caption{Wav2Vec2}
+  \end{subfigure}
+  \caption{Estimation de densité par noyau gaussien (KDE, bandwidth $= 0.05$) de la distribution des embeddings dans l'espace UMAP 2D.}
+  \label{fig:umap_kde}
+\end{figure}
+
+La carte KDE révèle plusieurs modes de densité dans les deux espaces, confirmant l'existence de sous-populations au sein du corpus. L'espace Whisper présente des modes de densité plus nombreux et plus distincts, suggérant une meilleure résolution des sous-classes. L'espace Wav2Vec2 tend vers une distribution bimodale ou trimodale plus prononcée, potentiellement liée aux grandes catégories fonctionnelles (départ, arrivée, sol).
+
+\subsection{Clustering HDBSCAN}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_hdbscan.png}}
+    \caption{Whisper — HDBSCAN vs tours}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{umap_hdbscan.png}}
+    \caption{Wav2Vec2 — HDBSCAN vs tours}
+  \end{subfigure}
+  \caption{Gauche : clusters HDBSCAN (\texttt{min\_cluster\_size=80}, \texttt{min\_samples=10}, $\epsilon=0.3$). Droite : coloration par tour de contrôle (référence). Le désalignement entre les clusters HDBSCAN et les tours indique que l'espace latent encode davantage que la simple identité de la fréquence radio.}
+  \label{fig:hdbscan}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{hdbscan_confusion.png}}
+    \caption{Whisper}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{hdbscan_confusion.png}}
+    \caption{Wav2Vec2}
+  \end{subfigure}
+  \caption{Matrice de confusion clusters HDBSCAN $\times$ tours de contrôle (points non-bruit uniquement). Des clusters purs (une seule couleur dominante par ligne) indiqueraient une bonne correspondance avec les tours.}
+  \label{fig:hdbscan_conf}
+\end{figure}
+
+\textbf{Interprétation :} le désalignement partiel entre les clusters HDBSCAN et les tours de contrôle est un résultat positif. Il signifie que l'espace latent encode des structures \emph{transversales} aux tours : des patterns de communication (types d'instructions, phases de vol) partagés entre plusieurs fréquences mais acoustiquement ou sémantiquement similaires. Ces structures transversales sont précisément ce que l'apprentissage contrastif voix-trajectoire cherche à exploiter.
+
+% ============================================================
+\section{Matrices de distances inter-tours}
+% ============================================================
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{inter_tower_distances.png}}
+    \caption{Whisper}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{inter_tower_distances.png}}
+    \caption{Wav2Vec2}
+  \end{subfigure}
+  \caption{Distance cosinus entre les centroïdes de chaque tour dans l'espace UMAP 2D. Les valeurs proches de 0 indiquent des tours aux embeddings similaires en moyenne.}
+  \label{fig:inter_tower}
+\end{figure}
+
+\textbf{Observations :}
+\begin{itemize}
+  \item Les tours fonctionnellement proches (ex : les deux tours KSFO-ground et KSFO-departure) tendent à avoir des centroïdes plus proches, conformément à la similarité de leur vocabulaire.
+  \item KNUQ présente des distances élevées vers la plupart des autres tours, cohérent avec son corpus trop petit pour généraliser.
+  \item Les distances sont globalement plus faibles dans l'espace Wav2Vec2 (centroïdes plus resserrés), confirmant que les clusters sont plus compacts mais moins bien séparés.
+\end{itemize}
+
+% ============================================================
+\section{Analyse croisée voix--trajectoire}
+% ============================================================
+
+\subsection{Statistiques de trajectoire}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{traj_voice_stats.png}}
+    \caption{Whisper}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{traj_voice_stats.png}}
+    \caption{Wav2Vec2}
+  \end{subfigure}
+  \caption{Distribution des altitudes au moment de la communication (gauche), positions géographiques (centre) et corrélation durée audio/nombre de points de trajectoire (droite). L'ensemble des 52\,285 clips dispose d'une trajectoire ADS-B (taux de couverture : 100\%).}
+  \label{fig:traj_stats}
+\end{figure}
+
+\textbf{Altitude.} La majorité des communications ont lieu à des altitudes inférieures à 3\,000\,m, typique du trafic terminal autour des aéroports de la baie de San Francisco. Un pic à 0\,m correspond aux communications au sol (taxi, décollage, atterrissage).
+
+\textbf{Position géographique.} Les points se concentrent autour des quatre aéroports principaux : KSFO (San Francisco International), KOAK (Oakland), KSJC (San Jose) et KNUQ (Moffett Federal Airfield).
+
+\textbf{Corrélation durée-trajectoire.} La durée audio et le nombre de points de trajectoire présentent une corrélation positive modérée (coefficient de Spearman $\rho > 0$). Les trajectoires plus longues sont associées à des communications plus élaborées, ce qui est cohérent avec l'encodage de phases de transition (approche, départ).
+
+\subsection{UMAP coloré par altitude et durée}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_alt_dur.png}}
+    \caption{Whisper}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{\figpath{figures_wav2vec2_meanpooled}{umap_alt_dur.png}}
+    \caption{Wav2Vec2}
+  \end{subfigure}
+  \caption{UMAP coloré par altitude (gauche, plasma) et durée audio (droite, viridis). Un gradient spatial cohérent indiquerait que l'encodeur capte ces propriétés.}
+  \label{fig:umap_alt_dur}
+\end{figure}
+
+\textbf{Altitude :} on n'observe pas de gradient altitude net dans les deux espaces, ce qui est attendu : l'altitude de l'avion au moment de la communication n'est pas directement encodée dans la voix. Ce résultat valide l'hypothèse que les embeddings vocaux capturent la \emph{sémantique linguistique} (type d'instruction, phraséologie) plutôt que les propriétés physiques de l'avion.
+
+\textbf{Durée audio :} les clips courts (rouge/vert foncé) tendent à se regrouper dans certaines régions, suggérant que la durée de la communication est partiellement corrélée à sa complexité sémantique, elle-même encodée dans l'espace latent.
+
+\subsection{Labels dérivés des trajectoires (Whisper uniquement)}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{\figpath{figure_whisper_meanpooled}{umap_traj_labels.png}}
+  \caption{UMAP Whisper coloré par quatre labels dérivés des trajectoires ADS-B : type de vol (GA vs commercial), aéroport le plus proche, phase de vol et sens du virage. Ces labels n'étaient pas disponibles lors de l'analyse Wav2Vec2.}
+  \label{fig:traj_labels}
+\end{figure}
+
+\textbf{Type de vol (GA vs commercial).} Les immatriculations commençant par N (General Aviation, registre américain) sont distinguées des callsigns à 3 lettres OACI (vols commerciaux). La séparation dans l'espace UMAP indique que l'encodeur vocal capte des différences de phraséologie entre GA (plus informel, vocabulaire variable) et commercial (formulaïque, standardisé par l'ICAO).
+
+\textbf{Aéroport le plus proche.} Les clips sont assignés à KSFO, KOAK, KSJC, KNUQ ou KPAO selon la position au moment de la communication (distance de Haversine, seuil 25\,km). La concentration spatiale observée dans l'espace UMAP corrobère la séparation par tours : un aéroport donné est couvert par une ou deux fréquences dominantes.
+
+\textbf{Phase de vol.} Calculée à partir des séquences de trajectoire (14 pas de 5\,s) :
+\begin{itemize}
+  \item \textbf{Ground} : altitude moyenne $< 50$\,m.
+  \item \textbf{Climb} : taux de montée moyen $> +2$\,m/s.
+  \item \textbf{Descent} : taux de descente moyen $< -2$\,m/s.
+  \item \textbf{Level} : altitude $> 50$\,m et $|\overline{v_z}| \leq 2$\,m/s.
+\end{itemize}
+Les phases \textit{ground} et \textit{climb} montrent une légère concentration spatiale, cohérente avec l'usage de vocabulaire spécifique à ces phases.
+
+\textbf{Sens du virage.} Calculé comme la variation angulaire du cap (\textit{track}) entre le début et la fin de la trajectoire :
+\[
+  \Delta\theta = \bigl((\theta_{13} - \theta_0 + 180) \bmod 360\bigr) - 180
+\]
+Seuil de classification : $|\Delta\theta| > 15^{\circ}$ pour un virage. Les virages gauche/droit ne montrent pas de structure spatiale marquée dans l'espace vocal, ce qui est attendu : le sens du virage est une propriété trajectoire qui ne se reflète pas directement dans la phraséologie ATC.
+
+% ============================================================
+\section{Comparaison Whisper vs Wav2Vec2 : bilan}
+% ============================================================
+
+\begin{table}[H]
+\centering
+\caption{Synthèse comparative Whisper large-v3 vs Wav2Vec2-XLS-R-300M}
+\label{tab:comparison}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Critère} & \textbf{Whisper} & \textbf{Wav2Vec2} \\
+\midrule
+\rowcolor{rowgray} Dimension des embeddings   & 1\,280          & 1\,024          \\
+Score de Silhouette (UMAP 2D) & $\mathbf{-0.135}$ & $-0.182$       \\
+\rowcolor{rowgray} Pureté KNN globale ($K=15$) & $0.625$         & $\mathbf{0.685}$ \\
+Pureté KNN — KSFO-dep          & $0.724$         & $\mathbf{0.758}$ \\
+\rowcolor{rowgray} Pureté KNN — KOAK-gnd       & $0.545$         & $\mathbf{0.701}$ \\
+Pureté KNN — KSJC-twr2         & $0.669$         & $\mathbf{0.721}$ \\
+\rowcolor{rowgray} Pureté KNN — KNUQ           & $0.021$         & $0.057$         \\
+Géométrie UMAP                 & Diffuse, lisse  & Filamentaire, compacte \\
+\rowcolor{rowgray} Fine-tuning ATC             & Non             & Oui (ATCOSIM)   \\
+Encodage sémantique (mots-clés) & Modéré         & Modéré          \\
+\rowcolor{rowgray} Temps d'inférence relatif   & Plus lent       & Plus rapide     \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Conclusion de la comparaison :} Wav2Vec2, bien que de dimension inférieure, produit des clusters plus nets et une meilleure pureté KNN grâce à son fine-tuning sur données ATC. Whisper, en revanche, capture une information plus riche et nuancée (meilleure Silhouette), probablement parce que ses representations de transformeur encodeur-décodeur intègrent implicitement une compréhension séquentielle plus profonde de la parole.
+
+Pour l'apprentissage contrastif voix-trajectoire :
+\begin{itemize}
+  \item \WW{} est préférable si l'on cherche des clusters tours bien définis (cas d'un classifieur de tour).
+  \item \W{} est préférable si l'on cherche à capturer des nuances sémantiques cross-tours (cas de l'alignement avec les trajectoires).
+\end{itemize}
+
+% ============================================================
+\section{Conclusion}
+% ============================================================
+
+Cette analyse exploratoire valide plusieurs hypothèses clés pour le projet CITRIS Voice2Traj :
+
+\begin{enumerate}
+  \item \textbf{Structure dans l'espace latent.} Les deux encodeurs produisent des espaces latents non aléatoires : la pureté KNN globale ($0.62$--$0.69$) est largement supérieure au hasard ($\sim 0.125$). L'information de tour de contrôle est encodée, même implicitement.
+
+  \item \textbf{Structure transversale exploitable.} Le désalignement entre clusters HDBSCAN et tours de contrôle révèle des structures sémantiques (types d'instructions, phases de vol) partagées entre tours. Ces structures sont précisément ce que le modèle contrastif cherche à aligner avec les trajectoires.
+
+  \item \textbf{Déséquilibre de données.} La pureté très faible de KNUQ (113 clips) et KSFO-ground (254 clips) impose de traiter ces tours avec précaution lors de l'apprentissage contrastif. Un suréchantillonnage ou une pondération par tour est recommandé.
+
+  \item \textbf{Choix de l'encodeur.} Wav2Vec2 produit une meilleure séparabilité inter-tours ; Whisper une meilleure cohésion intra-espace. Pour l'alignement voix-trajectoire, le choix devrait être guidé par des expériences d'alignement contrastif aval.
+
+  \item \textbf{Absence d'encodage des propriétés physiques.} L'altitude, la phase de vol et le sens du virage ne sont pas directement encodés dans l'espace vocal, ce qui est attendu et valide l'intérêt d'un apprentissage croisé : les trajectoires apportent une information complémentaire et non redondante.
+\end{enumerate}
+
+\appendix
+\section{Paramètres du pipeline}
+
+\begin{lstlisting}[language=Python, caption=Configuration principale (ConfigProj)]
+# Modele
+MODEL = "whisper"          # "whisper" | "wav2vec2"
+TIME_MEAN_POOL = True      # mean-pool sur la dimension temporelle
+
+# UMAP
+UMAP_N_NEIGHBORS = 15
+UMAP_MIN_DIST    = 0.1
+UMAP_METRIC      = "cosine"
+UMAP_RANDOM_STATE = 42
+
+# Dataset
+TOWER_NAMES = [
+    "knuq_gnd_twr",       "koak_del_gnd_twr",
+    "koak_norcal_app",    "ksfo_del_gnd_alt__twr_alt__2",
+    "ksfo_koak_norcal_dep", "ksfo_norcal_app2_l",
+    "ksjc_del_gnd",       "ksjc_twr2",
+]
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python, caption=Classification des labels dérivés des trajectoires]
+# Type de vol : N-matriculation = GA, 3 lettres = commercial
+re.match(r'^N[A-Z0-9]+$', callsign)   # -> GA
+re.match(r'^[A-Z]{3}', callsign)      # -> commercial
+
+# Phase de vol (trajectoire 14 pas, colonnes [alt, vrate])
+if alt_mean < 50:                     phase = "ground"
+elif vrate_mean > 2.0:                phase = "climb"
+elif vrate_mean < -2.0:               phase = "descent"
+else:                                 phase = "level"
+
+# Sens du virage (colonne track, 0-360 deg)
+delta = ((track[-1] - track[0] + 180) % 360) - 180
+if delta > 15:    turn = "right_turn"
+elif delta < -15: turn = "left_turn"
+else:             turn = "straight"
+\end{lstlisting}
+
+\end{document}
