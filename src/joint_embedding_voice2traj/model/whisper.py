@@ -206,9 +206,10 @@ def _fw_encode(fw_model, audio: np.ndarray) -> torch.Tensor:
 
     encoder_out = fw_model.encode(features)  # ctranslate2.StorageView
 
-    # np.array() uses the __array__ protocol exposed by ctranslate2 StorageView
-    # (works on both CPU and CUDA outputs across ctranslate2 versions).
-    arr = np.array(encoder_out, dtype=np.float32).copy()
+    # StorageView may live on CUDA; move to CPU before converting to numpy.
+    import ctranslate2
+    cpu_out = encoder_out.to_device(ctranslate2.Device.cpu)
+    arr = np.array(cpu_out).astype(np.float32)
 
     if arr.ndim == 2:
         arr = arr[np.newaxis]

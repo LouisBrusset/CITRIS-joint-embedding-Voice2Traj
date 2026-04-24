@@ -505,3 +505,106 @@ class GaussianPriorLoss(nn.Module):
         nll = 0.5 * (z.pow(2).sum(dim=1) + self.model_dim * np.log(2 * np.pi)).mean()
         return nll
 
+
+class DirectionalRealNVP(nn.Module):
+    """
+    Wrapper around RealNVP1D that always keeps zero-padding on the OUTPUT side
+    of the coupling layers, regardless of which space (joint or embedding) is larger.
+
+    Construction rule (automatically applied):
+        dim_a = max(joint_dim, emb_dim)   ← larger space → input is fully informative
+        dim_b = min(joint_dim, emb_dim)   ← smaller space → zero-padded only in output
+
+    This covers all three ordering cases:
+        joint > emb   (e.g. 2048 > 1280): dim_a=joint, dim_b=emb  (joint_is_a=True)
+        joint < emb   (e.g. 1100 < 1280): dim_a=emb,   dim_b=joint (joint_is_a=False)
+        emb_a < joint < emb_b             each modality handled independently
+
+    External API is always the same regardless of which dim is larger:
+        emb_to_joint(emb)           emb (emb_dim)   → joint (joint_dim)
+        joint_to_emb(joint)         joint (joint_dim) → emb (emb_dim)
+        forward(joint, emb)    →    (emb_pred, joint_pred, log_det)
+
+    Args:
+        joint_dim: Dimension of the joint embedding space.
+        emb_dim:   Dimension of the raw modality embedding space.
+        **nvp_kwargs: Forwarded verbatim to RealNVP1D (n_blocks, hidden_dims, …)
+    """
+
+    def __init__(self, joint_dim: int, emb_dim: int, **nvp_kwargs) -> None:
+        super().__init__()
+        self.joint_dim  = joint_dim
+        self.emb_dim    = emb_dim
+        # joint_is_a=True  → a=joint (large), b=emb   (small) → pad_a=0, pad_b>0
+        # joint_is_a=False → a=emb   (large), b=joint (small) → pad_a=0, pad_b>0
+        self.joint_is_a: bool = joint_dim >= emb_dim
+        dim_a = joint_dim if self.joint_is_a else emb_dim
+        dim_b = emb_dim   if self.joint_is_a else joint_dim
+        self.nvp = RealNVP1D(dim_a=dim_a, dim_b=dim_b, **nvp_kwargs)
+
+    # ------------------------------------------------------------------
+    # Semantic helpers
+    # ------------------------------------------------------------------
+
+    def emb_to_joint(self, emb: torch.Tensor) -> torch.Tensor:
+        """emb (emb_dim) → joint (joint_dim).  Inference / cross-modal direction."""
+        if self.joint_is_a:
+            return self.nvp.forward_b_to_a(emb)      # b→a : emb→joint
+        else:
+            return self.nvp.forward_a_to_b(emb)[0]   # a→b : emb→joint
+
+    def joint_to_emb(self, joint: torch.Tensor) -> torch.Tensor:
+        """joint (joint_dim) → emb (emb_dim).  Generation direction."""
+        if self.joint_is_a:
+            return self.nvp.forward_a_to_b(joint)[0]  # a→b : joint→emb
+        else:
+            return self.nvp.forward_b_to_a(joint)     # b→a : joint→emb
+
+    # ------------------------------------------------------------------
+    # Training forward: always (joint, emb) → (emb_pred, joint_pred, log_det)
+    # ------------------------------------------------------------------
+
+    def forward(
+        self,
+        joint: torch.Tensor,
+        emb:   torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Computes both reconstruction directions simultaneously (efficient: each
+        direction is only one flow pass).
+
+        Args:
+            joint : (batch, joint_dim)
+            emb   : (batch, emb_dim)
+
+        Returns:
+            emb_pred   : (batch, emb_dim)   — predicted emb  from joint (generation)
+            joint_pred : (batch, joint_dim) — predicted joint from emb  (inference)
+            log_det    : (batch,) — log-det of the joint→emb direction
+        """
+        if self.joint_is_a:
+            # nvp.forward(a=joint, b=emb) → (b_pred=emb_pred, a_pred=joint_pred, log_det)
+            emb_pred, joint_pred, log_det = self.nvp(joint, emb)
+        else:
+            # nvp.forward(a=emb, b=joint) → (b_pred=joint_pred, a_pred=emb_pred, log_det)
+            joint_pred, emb_pred, log_det = self.nvp(emb, joint)
+        return emb_pred, joint_pred, log_det
+
+    # ------------------------------------------------------------------
+    # Informational properties
+    # ------------------------------------------------------------------
+
+    @property
+    def model_dim(self) -> int:
+        return self.nvp.model_dim
+
+    @property
+    def pad_emb(self) -> int:
+        """Zero-padding added to the emb side (always the output of generation)."""
+        return self.nvp.pad_b if self.joint_is_a else 0
+
+    @property
+    def pad_joint(self) -> int:
+        """Zero-padding added to the joint side (0 when joint is the larger dim)."""
+        return 0 if self.joint_is_a else self.nvp.pad_b
+

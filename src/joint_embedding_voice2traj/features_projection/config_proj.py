@@ -6,7 +6,8 @@ class ConfigProj:
     EMBEDDINGS_DIR = Path("D:/joint_dataset_voice_embedding/")
 
     # Must match the inference config values used to produce the files
-    MODEL: str = "wav2vec2"       # "wav2vec2" | "whisper"
+    #MODEL: str = "wav2vec2"       # "wav2vec2" | "whisper"
+    MODEL: str = "whisper"       # "wav2vec2" | "whisper"
     TIME_MEAN_POOL: bool = True
 
     TOWER_NAMES = [

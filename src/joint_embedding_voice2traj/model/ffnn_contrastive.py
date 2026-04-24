@@ -7,84 +7,90 @@ import numpy as np
 
 class FFNN(nn.Module):
     """
-    Simple feed-forward neural network with configurable hidden layers.
-    Maps an input feature vector to an output embedding.
-    
+    Feed-forward projector: maps a modality embedding to the joint space.
+
     Args:
-        input_dim (int): Dimension of input features.
-        output_dim (int): Dimension of output embedding (common space).
-        hidden_dims (list of int): List with sizes of hidden layers. Default [256] (one hidden layer).
-        activation (nn.Module): Activation function (default nn.ReLU()).
-        use_batch_norm (bool): If True, add batch norm after each linear (before activation).
+        input_dim: Dimension of input features.
+        output_dim: Dimension of the joint embedding space.
+        hidden_dims: Sizes of hidden layers (default one layer [4096]).
+        activation: Activation function (default GELU).
+        dropout: Dropout rate applied after each hidden activation (default 0.0).
     """
-    def __init__(self, input_dim, output_dim, hidden_dims=[256], activation=nn.ReLU(), use_batch_norm=False):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        hidden_dims: list[int] | None = None,
+        activation: nn.Module | None = None,
+        dropout: float = 0.0,
+    ):
         super().__init__()
+        if hidden_dims is None:
+            hidden_dims = [256]
+        if activation is None:
+            activation = nn.GELU()
+
         layers = []
         prev_dim = input_dim
-        for i, h_dim in enumerate(hidden_dims):
+        for h_dim in hidden_dims:
             layers.append(nn.Linear(prev_dim, h_dim))
-            if use_batch_norm:
-                layers.append(nn.BatchNorm1d(h_dim))
             layers.append(activation)
+            if dropout > 0.0:
+                layers.append(nn.Dropout(dropout))
             prev_dim = h_dim
-        # Final projection to common space
         layers.append(nn.Linear(prev_dim, output_dim))
         self.net = nn.Sequential(*layers)
 
-    def forward(self, x):
-        """
-        Args:
-            x (torch.Tensor): Input tensor of shape (batch_size, input_dim)
-        Returns:
-            torch.Tensor: Embedding of shape (batch_size, output_dim)
-        """
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
 
 
 class InfoNCELoss(nn.Module):
     """
-    Computes the symmetric InfoNCE loss between two sets of embeddings.
-    For each sample i, the positive pair is (voice_i, traj_i). All other
-    combinations (i, j) with i != j are treated as negatives.
-    
-    The loss for one direction (voice -> trajectory) is:
-        L_i = -log( exp(sim(voice_i, traj_i)/tau) / sum_j exp(sim(voice_i, traj_j)/tau) )
-    The final loss is the average over both directions.
+    Symmetric InfoNCE (CLIP-style) contrastive loss with learnable temperature.
+
+    For batch index i, the positive pair is (voice_i, traj_i). All cross-pairs
+    (i, j≠i) are negatives. The loss is the average of both directions:
+        L = (L_{v→t} + L_{t→v}) / 2
 
     Args:
-        temperature (float): Scale factor for logits (default 0.07).
+        temperature: Initial temperature τ (default 0.07).
+        learnable: If True, τ is a learnable scalar parameter (log-parameterised,
+                   clamped to [0.01, 100] for stability).
     """
-    def __init__(self, temperature=0.07):
+    def __init__(self, temperature: float = 0.07, learnable: bool = True):
         super().__init__()
-        self.temperature = temperature
+        if learnable:
+            self.log_temp = nn.Parameter(torch.tensor(temperature).log())
+        else:
+            self.register_buffer("log_temp", torch.tensor(temperature).log())
 
-    def forward(self, voice_emb, traj_emb):
+    @property
+    def temperature(self) -> torch.Tensor:
+        return self.log_temp.exp().clamp(min=0.04, max=100.0)
+
+    def forward(
+        self,
+        voice_emb: torch.Tensor,   # (B, D)
+        traj_emb: torch.Tensor,    # (B, D)
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        Args:
-            voice_emb (torch.Tensor): Voice embeddings, shape (batch_size, embed_dim)
-            traj_emb  (torch.Tensor): Trajectory embeddings, shape (batch_size, embed_dim)
         Returns:
-            torch.Tensor: Scalar loss.
+            loss:        scalar — symmetric InfoNCE
+            loss_v2t:    scalar — voice→traj direction
+            loss_t2v:    scalar — traj→voice direction
         """
-        batch_size = voice_emb.size(0)
-        # Normalize embeddings to unit length (cosine similarity)
-        voice_emb = F.normalize(voice_emb, p=2, dim=1)
-        traj_emb  = F.normalize(traj_emb,  p=2, dim=1)
+        B = voice_emb.size(0)
+        v = F.normalize(voice_emb, p=2, dim=1)
+        t = F.normalize(traj_emb,  p=2, dim=1)
 
-        # Compute similarity matrix (batch_size x batch_size)
-        # sim_matrix[i,j] = (voice_i · traj_j) / temperature
-        sim_matrix = torch.matmul(voice_emb, traj_emb.T) / self.temperature
+        sim = torch.matmul(v, t.T) / self.temperature   # (B, B)
+        labels = torch.arange(B, device=v.device)
 
-        # Labels: positive pairs are the diagonal entries (index 0,1,2,...)
-        labels = torch.arange(batch_size, device=voice_emb.device)
-
-        # Loss for voice->trajectory direction (rows of sim_matrix)
-        loss_voice = F.cross_entropy(sim_matrix, labels)
-        # Loss for trajectory->voice direction (columns of sim_matrix)
-        loss_traj  = F.cross_entropy(sim_matrix.T, labels)
-
-        # Symmetric loss
-        return (loss_voice + loss_traj) / 2.0
+        loss_v2t = F.cross_entropy(sim,   labels)
+        loss_t2v = F.cross_entropy(sim.T, labels)
+        loss = (loss_v2t + loss_t2v) / 2.0
+        return loss, loss_v2t, loss_t2v
 
 
 class PairDataset(Dataset):

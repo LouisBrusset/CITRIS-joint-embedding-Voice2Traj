@@ -46,6 +46,7 @@ dependencies = [
     "faster-whisper",
     "h5py",
     "umap-learn",
+    "hdbscan",
     "plotly",
     "nbformat>=4.2.0",
     "ipympl",
