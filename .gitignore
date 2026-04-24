@@ -84,6 +84,7 @@ uv.lock
 data/*
 results/*
 models/*
+checkpoints/*
 !data/.gitkeep
 !results/.gitkeep
 !models/.gitkeep
@@ -94,3 +95,25 @@ src/joint_embedding_voice2traj/model/huggingface_token.json
 
 ## But keep this specific file
 #
+
+# LaTeX generated files (keep .tex and .pdf)
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.synctex(busy)
+*.bbl
+*.blg
+*.idx
+*.ind
+*.ilg
+*.nav
+*.snm
+*.vrb
+*.bcf
+*.run.xml
