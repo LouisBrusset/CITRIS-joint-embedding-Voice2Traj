@@ -1,0 +1,389 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage[protrusion=false,expansion=false]{microtype}
+\usepackage{parskip}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning,calc}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!70!black,
+    citecolor=green!50!black
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!10},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!50!black},
+    stringstyle=\color{orange!80!black},
+    language=Python,
+}
+
+\definecolor{goodgreen}{RGB}{34,139,34}
+\definecolor{warnred}{RGB}{180,30,30}
+\definecolor{modblue}{RGB}{30,80,160}
+\definecolor{modgreen}{RGB}{20,120,60}
+
+\title{\textbf{ATC Transcription Retrieval by Trajectory}\\[0.5em]
+\large Next Sentence Prediction pipeline}
+\author{CITRIS Joint Embedding Voice2Traj}
+\date{April 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+% ---------------------------------------------------------------------------
+\section{Objective}
+% ---------------------------------------------------------------------------
+
+This module implements the \textit{Next Sentence Prediction} (NSP) task in the
+context of the joint voice--trajectory embedding space: given the embedding of
+an ADS-B trajectory, retrieve the most probable ATC transcription from the set
+of training transcriptions.
+
+The pipeline breaks down into two steps:
+
+\begin{enumerate}
+  \item \textbf{Projection}: the trajectory embedding is projected into the
+        voice embedding space via the learned models (FFNN projector or
+        bijective RealNVP).
+  \item \textbf{kNN search}: the predicted voice embedding is compared to a
+        pre-built lookup table (training embeddings $\to$ text) by cosine or
+        L2 distance.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------
+\section{Global architecture}
+% ---------------------------------------------------------------------------
+
+\subsection{Embedding spaces}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Modality & Model & Dimension \\
+\midrule
+Trajectory & MAE Transformer (OpenSky) & $14 \times 128 = 1792$ \\
+Voice      & Whisper large-v3 (mean-pooled) & $1280$ \\
+Joint space & FFNN projector (InfoNCE) & $2048$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The MAE model encodes the 14 timesteps of a trajectory with the last 4 masked
+(positions 10--13), simulating near-future prediction. The resulting embedding
+of shape $(14, 128)$ is flattened to a vector of dimension $1792$.
+
+\subsection{Pipeline diagram}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.8cm and 1.4cm,
+  box/.style={rectangle, draw, rounded corners=3pt, minimum width=2.8cm,
+              minimum height=0.75cm, text centered, font=\small},
+  arrow/.style={->, >=stealth, thick},
+  label/.style={font=\footnotesize\itshape, text=gray},
+]
+
+% Input
+\node[box, fill=blue!10] (traj) {Traj. embedding\\$(1792)$};
+
+% Mode A
+\node[box, fill=blue!20, right=of traj] (ffnn) {FFNN proj.\\(traj)};
+\node[box, fill=green!15, right=of ffnn] (joint_a) {Joint space\\$(2048)$};
+
+% Mode B (below Mode A)
+\node[box, fill=orange!20, below=1.2cm of ffnn] (nvp_t) {RealNVP\\(traj side)};
+\node[box, fill=green!15, right=of nvp_t] (joint_b) {Joint space\\$(2048)$};
+
+% Common: voice RealNVP
+\node[box, fill=orange!20, right=2.0cm of joint_a] (nvp_v) {RealNVP\\(voice side)};
+\node[box, fill=red!10, right=of nvp_v] (voice) {Voice emb.\\$(1280)$};
+\node[box, fill=gray!15, right=of voice] (knn) {kNN search};
+\node[box, fill=yellow!20, right=of knn] (out) {ATC\\Transcription};
+
+% Arrows mode A
+\draw[arrow] (traj) -- (ffnn) node[midway, above, label] {Mode A};
+\draw[arrow] (ffnn) -- (joint_a);
+\draw[arrow] (joint_a) -- (nvp_v);
+
+% Arrows mode B
+\draw[arrow] (traj) |- (nvp_t) node[near end, below, label] {Mode B};
+\draw[arrow] (nvp_t) -- (joint_b);
+\draw[arrow] (joint_b) -| (nvp_v);
+
+% Common arrows
+\draw[arrow] (nvp_v) -- (voice);
+\draw[arrow] (voice) -- (knn);
+\draw[arrow] (knn) -- (out);
+
+\end{tikzpicture}
+\caption{Transcription retrieval pipeline. \textbf{Mode A} (FFNN + voice RealNVP) and \textbf{Mode B} (dual RealNVP) both lead to the voice space.}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Lookup table construction}
+% ---------------------------------------------------------------------------
+
+\subsection{Principle}
+
+The lookup table is built once before inference. It maps each training voice
+embedding to its ATC transcription.
+
+\subsection{Implementation (\texttt{build\_lookup\_table.py})}
+
+\begin{lstlisting}
+# For each ATC tower, read the mean-pooled H5 file
+h5_path = cfg.VOICE_EMBEDDING_DIR / f"{tower}_embeddings_whisper_meanpooled.h5"
+with h5py.File(h5_path, "r") as f:
+    embeddings     = f["embeddings"][:]        # (N, 1280) float32
+    sample_indices = f["sample_indices"][:]    # (N,) int32
+    metadata_json  = f["metadata_json"].asstr()[:]  # (N,) str
+
+# Extract transcription text from metadata JSON
+meta = json.loads(metadata_json[i])
+transcription = meta.get("transcription_text", "")
+
+# Save in compressed .npz format
+np.savez_compressed(output_path,
+    embeddings     = all_embeddings,    # (N_total, 1280)
+    transcriptions = all_transcriptions,# (N_total,) object
+    sample_indices = all_sample_indices,# (N_total,) int32
+    towers         = all_towers,        # (N_total,) object
+)
+\end{lstlisting}
+
+\subsection{Table format}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Key & Shape & Description \\
+\midrule
+\texttt{embeddings}      & $(N, 1280)$ float32  & Whisper mean-pooled voice embeddings \\
+\texttt{transcriptions}  & $(N,)$ object         & Associated ATC texts \\
+\texttt{sample\_indices} & $(N,)$ int32          & Unique index per audio segment \\
+\texttt{towers}          & $(N,)$ object         & Source ATC tower \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Command to build the table:
+\begin{lstlisting}[language=bash]
+uv run python -m joint_embedding_voice2traj.training.next_sentence_prediction.build_lookup_table
+\end{lstlisting}
+
+% ---------------------------------------------------------------------------
+\section{Inference pipeline}
+% ---------------------------------------------------------------------------
+
+\subsection{Configuration (\texttt{NSPConfig})}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Parameter & Value & Role \\
+\midrule
+\texttt{VOICE\_DIM}   & $1280$  & Whisper large-v3 dimension \\
+\texttt{TRAJ\_DIM}    & $1792$  & $14 \times 128$ flattened \\
+\texttt{JOINT\_DIM}   & $2048$  & Joint space \\
+\texttt{HIDDEN\_DIM}  & $4096$  & FFNN hidden layer \\
+\texttt{N\_BLOCKS}    & $8$     & RealNVP blocks \\
+\texttt{TOP\_K}       & $1$     & Number of neighbors returned \\
+\texttt{DISTANCE\_METRIC} & \texttt{"l2"} & kNN metric \\
+\texttt{USE\_FFNN\_PROJ}  & \texttt{True}  & Mode A (FFNN) or Mode B (RealNVP) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Step 1 --- Projection to voice space}
+
+\textbf{Mode A} (\texttt{USE\_FFNN\_PROJ = True}):
+\[
+  \mathbf{e}_\text{traj} \xrightarrow{\text{FFNN}_\text{traj}} \mathbf{z}_\text{joint}
+  \xrightarrow{\text{RealNVP}_\text{voice}^{-1}} \hat{\mathbf{e}}_\text{voice}
+\]
+
+\textbf{Mode B} (\texttt{USE\_FFNN\_PROJ = False}):
+\[
+  \mathbf{e}_\text{traj} \xrightarrow{\text{RealNVP}_\text{traj}} \mathbf{z}_\text{joint}
+  \xrightarrow{\text{RealNVP}_\text{voice}^{-1}} \hat{\mathbf{e}}_\text{voice}
+\]
+
+In both cases, $\hat{\mathbf{e}}_\text{voice} \in \mathbb{R}^{1280}$.
+
+\subsection{Step 2 --- kNN search}
+
+The predicted embedding $\hat{\mathbf{e}}_\text{voice}$ is compared to all
+embeddings in the lookup table:
+
+\textbf{Cosine distance} ($\in [0, 2]$, 0 = identical):
+\[
+  d_\cos(\mathbf{u}, \mathbf{v}) = 1 - \frac{\mathbf{u}^\top \mathbf{v}}{\|\mathbf{u}\|\|\mathbf{v}\|}
+\]
+
+\textbf{L2 distance}:
+\[
+  d_{L2}(\mathbf{u}, \mathbf{v}) = \|\mathbf{u} - \mathbf{v}\|_2
+\]
+
+For L2 distance, the computation is done in blocks of 4096 rows to avoid
+a $(B \times N \times D)$ memory allocation that is too large.
+
+% ---------------------------------------------------------------------------
+\section{Critical bug --- ActNorm1D and initialization}
+% ---------------------------------------------------------------------------
+
+\subsection{Symptom}
+
+During early tests, the kNN distance was \texttt{NaN} and the returned
+transcription was always the same (index 0 of the table). This behavior
+was reproducible regardless of the input embedding.
+
+\subsection{Root cause}
+
+The \texttt{ActNorm1D} module of RealNVP uses a plain Python attribute
+\texttt{initialized: bool} (not a PyTorch buffer) to signal whether the
+normalization parameters have already been estimated. This attribute \textbf{is not
+saved in the \texttt{state\_dict}}.
+
+After \texttt{load\_state\_dict()}, \texttt{initialized} is reset to
+\texttt{False}. The first \textit{forward} pass then overwrites
+\texttt{log\_scale} and \texttt{bias} (learned parameters) with statistics
+computed on the input batch, irreversibly corrupting the model for that pass.
+
+\subsection{Fix}
+
+After loading the bijective checkpoint, force \texttt{initialized = True} on
+all \texttt{ActNorm1D} modules:
+
+\begin{lstlisting}
+for model in (self.voice_realnvp, self.traj_realnvp):
+    for module in model.modules():
+        if hasattr(module, "initialized") and isinstance(module.initialized, bool):
+            object.__setattr__(module, "initialized", True)
+\end{lstlisting}
+
+Using \texttt{object.\_\_setattr\_\_} is necessary to bypass the type
+restriction of \texttt{nn.Module.\_\_setattr\_\_} (which only accepts
+\texttt{Tensor} or \texttt{Module}).
+
+% ---------------------------------------------------------------------------
+\section{Usage}
+% ---------------------------------------------------------------------------
+
+\subsection{Pipeline initialization}
+
+\begin{lstlisting}
+from joint_embedding_voice2traj.training.next_sentence_prediction import (
+    VoiceRetrievalPipeline,
+)
+
+pipeline = VoiceRetrievalPipeline()   # loads models + table once
+\end{lstlisting}
+
+\subsection{Inference}
+
+\begin{lstlisting}
+# traj_emb: MAE encoder output -- accepted shapes:
+#   (1792,)              flattened scalar
+#   (14, 128)            2D sequence
+#   (B, 1792)            flattened batch
+#   (B, 14, 128)         3D batch
+
+result = pipeline.retrieve(traj_emb)[0]
+print(result.transcriptions[0])   # best ATC transcription
+print(result.distances[0])        # distance to this embedding
+print(result.towers[0])           # source ATC tower
+\end{lstlisting}
+
+\subsection{CLI test script}
+
+\begin{lstlisting}[language=bash]
+# Test with default parameters (FFNN mode, L2, top-1, random tower)
+uv run python -m tests.traj_to_sentence
+
+# Custom parameters
+uv run python -m tests.traj_to_sentence \
+    --tower koak_norcal_app \
+    --k 3 \
+    --metric l2 \
+    --mode ffnn \
+    --seed 42
+\end{lstlisting}
+
+\subsection{Visualization notebook}
+
+The notebook \texttt{notebooks/from\_traj\_to\_sentence.ipynb} generates for
+each trajectory:
+\begin{itemize}
+  \item Altitude vs time curve (blue: visible, red: masked)
+  \item Lat/lon map with start (green triangle) and end (orange cross)
+  \item Text panel: flight metadata, actual transcription, retrieved transcription + distance
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Known limitations}
+% ---------------------------------------------------------------------------
+
+\begin{itemize}
+  \item \textbf{Unpaired samples}: the \texttt{embeddings.npy} files contain
+        \textit{all} ADS-B trajectories, while the voice H5 files only contain
+        paired ATC segments. The majority of trajectories therefore have no
+        reference transcription.
+
+  \item \textbf{Audio duration unavailable}: the mean-pooled H5 files do not
+        store audio duration. This information is only available in the raw
+        shards.
+
+  \item \textbf{Retrieval quality}: without a formal recall metric (top-k
+        accuracy on known positive pairs), pipeline quality can only be
+        evaluated qualitatively via the notebook.
+
+  \item \textbf{Imperfect joint space}: the bijective RealNVP mapping is
+        learned on the joint distribution; out-of-distribution trajectories
+        may produce degenerate voice embeddings.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{File summary}
+% ---------------------------------------------------------------------------
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+File & Role \\
+\midrule
+\texttt{config\_nsp.py}         & Centralized configuration (paths, dimensions, hyperparameters) \\
+\texttt{build\_lookup\_table.py} & Voice$\to$text table construction (one-shot script) \\
+\texttt{pipeline.py}            & \texttt{VoiceRetrievalPipeline} --- model loading + inference \\
+\texttt{\_\_init\_\_.py}        & Public exports of the NSP module \\
+\texttt{tests/traj\_to\_sentence.py} & CLI demonstration and test script \\
+\texttt{notebooks/from\_traj\_to\_sentence.ipynb} & Interactive visualization \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}

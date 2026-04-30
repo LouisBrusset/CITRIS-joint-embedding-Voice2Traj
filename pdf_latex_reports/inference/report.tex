@@ -2,7 +2,7 @@
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage[french]{babel}
+\usepackage[english]{babel}
 \usepackage{geometry}
 \geometry{margin=2.5cm}
 \usepackage{amsmath,amssymb}
@@ -34,10 +34,10 @@
     stringstyle=\color{orange!80!black},
 }
 
-\title{\textbf{Inférence des Embeddings Voix et Trajectoires}\\[0.5em]
-\large Pipeline d'extraction de représentations latentes\\pour l'apprentissage contrastif joint}
+\title{\textbf{Voice and Trajectory Embedding Inference}\\[0.5em]
+\large Latent representation extraction pipeline\\for joint contrastive learning}
 \author{CITRIS Joint Embedding Voice2Traj}
-\date{Avril 2026}
+\date{April 2026}
 
 \begin{document}
 
@@ -49,41 +49,41 @@
 \section{Introduction}
 % ============================================================
 
-Ce rapport décrit le pipeline d'inférence utilisé pour extraire les représentations latentes (\textit{embeddings}) à partir de deux modalités : les communications radio air-sol (\textbf{voix ATC}) et les trajectoires aériennes ADS-B (\textbf{trajectoires}). Ces embeddings constituent les entrées de l'apprentissage contrastif joint décrit dans le rapport complémentaire.
+This report describes the inference pipeline used to extract latent representations (\textit{embeddings}) from two modalities: air-ground radio communications (\textbf{ATC voice}) and ADS-B aircraft trajectories (\textbf{trajectories}). These embeddings constitute the inputs to the joint contrastive learning described in the companion report.
 
-L'objectif est d'encoder chaque paire (clip audio, séquence de trajectoire) dans des espaces vectoriels fixes et comparables, sans supervision directe de leur alignement sémantique --- cet alignement sera appris ensuite par le modèle contrastif.
+The goal is to encode each pair (audio clip, trajectory sequence) into fixed and comparable vector spaces, without direct supervision of their semantic alignment --- this alignment will be learned subsequently by the contrastive model.
 
 % ============================================================
-\section{Données source}
+\section{Source data}
 % ============================================================
 
-\subsection{Format du jeu de données}
+\subsection{Dataset format}
 
-Les données brutes sont stockées dans des fichiers HDF5 (\texttt{shard\_*.h5}) organisés par station de contrôle (\textit{tour}). Chaque shard contient les groupes suivants :
+Raw data is stored in HDF5 files (\texttt{shard\_*.h5}) organized by control station (\textit{tower}). Each shard contains the following groups:
 
 \begin{center}
 \begin{tabular}{lll}
 \toprule
-\textbf{Clé HDF5} & \textbf{Forme} & \textbf{Description} \\
+\textbf{HDF5 Key} & \textbf{Shape} & \textbf{Description} \\
 \midrule
-\texttt{waveforms}      & $(N, 480\,000)$ & Audio brut 16 kHz, max 30 s \\
+\texttt{waveforms}      & $(N, 480\,000)$ & Raw audio 16 kHz, max 30 s \\
 \texttt{trajectories}   & $(N, 14, 7)$    & [time, lon, lat, alt, vel, track, vrate] \\
-\texttt{sample\_indices}& $(N,)$          & Identifiant unique de chaque paire \\
-\texttt{metadata\_json} & $(N,)$          & JSON : icao24, callsign, etc. \\
+\texttt{sample\_indices}& $(N,)$          & Unique identifier for each pair \\
+\texttt{metadata\_json} & $(N,)$          & JSON: icao24, callsign, etc. \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Chaque ligne $i$ du dataset est une \textbf{paire synchronisée} : le clip audio correspond aux communications échangées pendant le segment de trajectoire associé. Le champ \texttt{sample\_index} permet d'aligner les embeddings voix et trajectoire lors de l'entraînement contrastif.
+Each row $i$ of the dataset is a \textbf{synchronized pair}: the audio clip corresponds to the communications exchanged during the associated trajectory segment. The \texttt{sample\_index} field allows aligning voice and trajectory embeddings during contrastive training.
 
-\subsection{Stations de contrôle couvertes}
+\subsection{Control stations covered}
 
-Les 8 stations de l'espace aérien Bay Area (Californie) sont :
+The 8 stations of the Bay Area airspace (California) are:
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Identifiant} & \textbf{Type} \\
+\textbf{Identifier} & \textbf{Type} \\
 \midrule
 \texttt{knuq\_gnd\_twr}                  & Ground + Tower \\
 \texttt{koak\_del\_gnd\_twr}             & Delivery + Ground + Tower \\
@@ -98,38 +98,38 @@ Les 8 stations de l'espace aérien Bay Area (Californie) sont :
 \end{center}
 
 % ============================================================
-\section{Inférence des embeddings vocaux}
+\section{Voice embedding inference}
 % ============================================================
 
-\subsection{Modèles utilisés}
+\subsection{Models used}
 
-Deux encodeurs pré-entraînés ont été évalués :
+Two pre-trained encoders were evaluated:
 
 \begin{description}
-\item[\textbf{Whisper large-v3}] Modèle de reconnaissance vocale d'OpenAI basé sur une architecture Transformer encoder-decoder. L'encodeur produit une représentation de dimension $d = 1280$ par fenêtre temporelle. Le modèle est conçu pour des audios de 30 secondes exactement (pad interne automatique via STFT fixe de 1500 frames).
+\item[\textbf{Whisper large-v3}] OpenAI's speech recognition model based on a Transformer encoder-decoder architecture. The encoder produces a representation of dimension $d = 1280$ per time window. The model is designed for exactly 30-second audio (automatic internal padding via a fixed STFT of 1500 frames).
 
-\item[\textbf{Wav2Vec2-XLS-R-300M (ATC)}] Modèle \textit{self-supervised} fine-tuné pour les communications ATC sur les corpus UWB-ATCC et ATCOSIM (\texttt{Jzuluaga/wav2vec2-xls-r-300m-en-atc-uwb-atcc-and-atcosim}). Il produit des représentations de dimension $d = 1024$ via un réseau CNN de sous-échantillonnage suivi de couches Transformer.
+\item[\textbf{Wav2Vec2-XLS-R-300M (ATC)}] A \textit{self-supervised} model fine-tuned for ATC communications on the UWB-ATCC and ATCOSIM corpora (\texttt{Jzuluaga/wav2vec2-xls-r-300m-en-atc-uwb-atcc-and-atcosim}). It produces representations of dimension $d = 1024$ via a CNN downsampling network followed by Transformer layers.
 \end{description}
 
-\subsection{Pipeline d'extraction}
+\subsection{Extraction pipeline}
 
-Le code source se trouve dans \texttt{src/.../training/voice\_features\_inference/inference.py}. Les étapes principales sont :
+Source code is located in \texttt{src/.../training/voice\_features\_inference/inference.py}. The main steps are:
 
 \begin{enumerate}
-    \item \textbf{Chargement audio} : les waveforms (16 kHz, float32) sont lues depuis le HDF5 avec leurs longueurs originales.
-    \item \textbf{Encodage par batch} (taille 8) :
+    \item \textbf{Audio loading}: waveforms (16 kHz, float32) are read from the HDF5 with their original lengths.
+    \item \textbf{Batch encoding} (size 8):
     \begin{itemize}
-        \item \textit{Whisper} : chaque clip est passé à l'encodeur ; la sortie est de forme $(1, 1500, 1280)$.
-        \item \textit{Wav2Vec2} : pour \texttt{TIME\_MEAN\_POOL=True}, chaque clip est encodé à sa longueur réelle (sans padding silencieux) pour éviter de contaminer la moyenne avec des frames de silence. Un minimum de 400 échantillons est requis.
+        \item \textit{Whisper}: each clip is passed to the encoder; output shape is $(1, 1500, 1280)$.
+        \item \textit{Wav2Vec2}: with \texttt{TIME\_MEAN\_POOL=True}, each clip is encoded at its real length (without silent padding) to avoid contaminating the mean with silence frames. A minimum of 400 samples is required.
     \end{itemize}
-    \item \textbf{Mean-pooling temporel} : la dimension temporelle est réduite par moyenne arithmétique, produisant un vecteur fixe $(d,)$ par clip.
-    \item \textbf{Sauvegarde intermédiaire} : chaque batch est sauvegardé en \texttt{.npy} temporaire pour éviter les débordements mémoire.
-    \item \textbf{Assemblage HDF5} : les fichiers temporaires sont concaténés dans un fichier H5 final compressé (gzip, level 4).
+    \item \textbf{Temporal mean-pooling}: the time dimension is reduced by arithmetic mean, producing a fixed vector $(d,)$ per clip.
+    \item \textbf{Intermediate saving}: each batch is saved as a temporary \texttt{.npy} file to avoid memory overflows.
+    \item \textbf{HDF5 assembly}: temporary files are concatenated into a final compressed H5 file (gzip, level 4).
 \end{enumerate}
 
-\subsection{Format de sortie}
+\subsection{Output format}
 
-Un fichier H5 par tour est produit dans \texttt{D:/joint\_dataset\_voice\_embedding/} :
+One H5 file per tower is produced in \texttt{D:/joint\_dataset\_voice\_embedding/}:
 
 \begin{lstlisting}[language=bash]
 {tower}_embeddings_{model}_{pool_tag}.h5
@@ -138,151 +138,151 @@ Un fichier H5 par tour est produit dans \texttt{D:/joint\_dataset\_voice\_embedd
     metadata_json   : bytes    (N,)
 \end{lstlisting}
 
-\noindent Le tag \texttt{pool\_tag} vaut \texttt{meanpooled} ou \texttt{nomeanpool}.
+\noindent The \texttt{pool\_tag} is either \texttt{meanpooled} or \texttt{nomeanpool}.
 
-\subsection{Résumé des paramètres}
+\subsection{Parameter summary}
 
 \begin{center}
 \begin{tabular}{lcc}
 \toprule
-\textbf{Paramètre} & \textbf{Whisper large-v3} & \textbf{Wav2Vec2-300M} \\
+\textbf{Parameter} & \textbf{Whisper large-v3} & \textbf{Wav2Vec2-300M} \\
 \midrule
-Dimension d'embedding    & 1280         & 1024 \\
-Frames temporelles (T)   & 1500 (fixe)  & $\approx 1499$ (30 s) \\
-Fréquence d'échantillonnage & 16 kHz    & 16 kHz \\
-Max durée audio          & 30 s         & 30 s (troncature) \\
-Mean-pool utilisé        & Oui          & Oui \\
+Embedding dimension      & 1280         & 1024 \\
+Temporal frames (T)      & 1500 (fixed) & $\approx 1499$ (30 s) \\
+Sampling rate            & 16 kHz       & 16 kHz \\
+Max audio duration       & 30 s         & 30 s (truncation) \\
+Mean-pool used           & Yes          & Yes \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 % ============================================================
-\section{Visualisation des embeddings vocaux (UMAP)}
+\section{Voice embedding visualization (UMAP)}
 % ============================================================
 
-Les embeddings Whisper mean-poolés ont été projetés en 2D avec UMAP (15 voisins, distance cosinus, \texttt{min\_dist}=0.1) pour analyse exploratoire.
+Mean-pooled Whisper embeddings were projected to 2D with UMAP (15 neighbors, cosine distance, \texttt{min\_dist}=0.1) for exploratory analysis.
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_by_tower.png}
-        \caption{Coloration par station de contrôle}
+        \caption{Coloring by control station}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_hdbscan.png}
-        \caption{Clusters HDBSCAN}
+        \caption{HDBSCAN clusters}
     \end{subfigure}
-    \caption{Projection UMAP des embeddings Whisper (mean-pooled) --- 8 tours.}
+    \caption{UMAP projection of Whisper embeddings (mean-pooled) --- 8 towers.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_by_keyword.png}
-        \caption{Coloration par mot-clé ATC}
+        \caption{Coloring by ATC keyword}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_traj_labels.png}
-        \caption{Coloration par label trajectoire}
+        \caption{Coloring by trajectory label}
     \end{subfigure}
-    \caption{Structure sémantique dans l'espace latent vocal.}
+    \caption{Semantic structure in the voice latent space.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_kde.png}
-        \caption{Densité KDE de la projection}
+        \caption{KDE density of the projection}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/umap_alt_dur.png}
-        \caption{Coloration par altitude / durée}
+        \caption{Coloring by altitude / duration}
     \end{subfigure}
-    \caption{Distribution des embeddings et corrélation avec des attributs physiques.}
+    \caption{Embedding distribution and correlation with physical attributes.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.65\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/inter_tower_distances.png}
-    \caption{Distances cosinus inter-tours dans l'espace latent Whisper.}
+    \caption{Inter-tower cosine distances in the Whisper latent space.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/stats_traffic.png}
-        \caption{Statistiques trafic par tour}
+        \caption{Traffic statistics per tower}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/voice_features_projections/figure_whisper_meanpooled/vocab_per_tower.png}
-        \caption{Vocabulaire ATC par tour}
+        \caption{ATC vocabulary per tower}
     \end{subfigure}
-    \caption{Statistiques descriptives du jeu de données.}
+    \caption{Descriptive statistics of the dataset.}
 \end{figure}
 
 % ============================================================
-\section{Inférence des embeddings de trajectoires}
+\section{Trajectory embedding inference}
 % ============================================================
 
-\subsection{Modèle : Transformer MAE}
+\subsection{Model: Transformer MAE}
 
-L'encodeur de trajectoires est un \textbf{Masked Autoencoder} (MAE) basé sur Transformer, pré-entraîné de manière auto-supervisée sur les données OpenSky ADS-B (checkpoint \texttt{stage1\_transformer\_opensky\_v0}). Son architecture est définie dans le dépôt sibling \texttt{CITRIS-modern-transformer-encoding}.
+The trajectory encoder is a \textbf{Masked Autoencoder} (MAE) based on Transformer, pre-trained in a self-supervised manner on OpenSky ADS-B data (checkpoint \texttt{stage1\_transformer\_opensky\_v0}). Its architecture is defined in the sibling repository \texttt{CITRIS-modern-transformer-encoding}.
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Paramètre} & \textbf{Valeur} \\
+\textbf{Parameter} & \textbf{Value} \\
 \midrule
 $d_\text{model}$  & 128 \\
-$n_\text{layers}$ & 4 couches Transformer \\
-$n_\text{heads}$  & 4 têtes d'attention \\
-$T$ (séquence)    & 14 timesteps \\
-Features en entrée & 6 (lon, lat, alt, vel, track, vrate) \\
+$n_\text{layers}$ & 4 Transformer layers \\
+$n_\text{heads}$  & 4 attention heads \\
+$T$ (sequence)    & 14 timesteps \\
+Input features    & 6 (lon, lat, alt, vel, track, vrate) \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Stratégie de masquage}
+\subsection{Masking strategy}
 
-Chaque séquence de 14 positions est découpée en :
+Each sequence of 14 positions is split into:
 \begin{itemize}
-    \item \textbf{Contexte visible} : timesteps $0 \ldots 9$ (10 positions) --- passés à l'encodeur normalement.
-    \item \textbf{Futur masqué} : timesteps $10 \ldots 13$ (4 positions) --- remplacés par un \textit{mask token} dans l'encodeur.
+    \item \textbf{Visible context}: timesteps $0 \ldots 9$ (10 positions) --- passed to the encoder normally.
+    \item \textbf{Masked future}: timesteps $10 \ldots 13$ (4 positions) --- replaced by a \textit{mask token} in the encoder.
 \end{itemize}
 
-Ce masquage simule une prédiction causale : l'encodeur ne voit pas le futur mais doit en former une représentation utile via le mécanisme d'attention bidirectionnel sur le contexte. L'intégralité des 14 vecteurs de sortie de l'encodeur est conservée.
+This masking simulates causal prediction: the encoder does not see the future but must form a useful representation via the bidirectional attention mechanism on the context. All 14 encoder output vectors are retained.
 
-\subsection{Représentation en deltas}
+\subsection{Delta representation}
 
-Les features brutes (z-scores normalisés) sont converties en représentation différentielle :
+Raw features (normalized z-scores) are converted to a differential representation:
 \[
     \delta_0 = z_0, \qquad \delta_t = z_t - z_{t-1} \quad \forall t \geq 1
 \]
-Cette représentation réduit la non-stationnarité des séries temporelles.
+This representation reduces the non-stationarity of time series.
 
-\subsection{Encodage temporel : Time2Vec}
+\subsection{Temporal encoding: Time2Vec}
 
-Les intervalles de temps normalisés $\Delta t_\text{norm}$ (calculés à partir des timestamps Unix) sont injectés dans l'encodeur via une embedding sinusoïdale de type Time2Vec, \textbf{y compris pour les positions masquées}. Cela permet à l'encodeur de raisonner sur la durée des segments futurs même sans connaître leurs valeurs.
+Normalized time intervals $\Delta t_\text{norm}$ (computed from Unix timestamps) are injected into the encoder via a sinusoidal Time2Vec embedding, \textbf{including for masked positions}. This allows the encoder to reason about the duration of future segments even without knowing their values.
 
-\subsection{Pipeline d'extraction}
+\subsection{Extraction pipeline}
 
-Le code source est dans \texttt{src/.../training/traj\_features\_inference/retrieve\_traj\_features.py}.
+Source code is in \texttt{src/.../training/traj\_features\_inference/retrieve\_traj\_features.py}.
 
 \begin{enumerate}
-    \item \textbf{Chargement} : lecture des shards HDF5, extraction des colonnes 1--6 (features) et colonne 0 (timestamps).
-    \item \textbf{Nettoyage NaN} : remplacement par 0 avant normalisation (42 valeurs manquantes détectées).
-    \item \textbf{Normalisation} : standardisation par moyenne/écart-type enregistrés dans le checkpoint.
-    \item \textbf{Conversion en deltas} : $z \to \delta$ (cf.\ ci-dessus).
-    \item \textbf{Calcul de $\Delta t$} : $\Delta t_0 = \mu_{\Delta t}$, $\Delta t_t = t_t - t_{t-1}$, puis normalisation.
-    \item \textbf{Encodage masqué} (batchs de 256) : appel à \texttt{encode\_masked()} qui retourne $(B, 14, 128)$.
-    \item \textbf{Sauvegarde} : concaténation en un tableau \texttt{(N, 14, 128)} float32.
+    \item \textbf{Loading}: reading HDF5 shards, extracting columns 1--6 (features) and column 0 (timestamps).
+    \item \textbf{NaN cleaning}: replacement with 0 before normalization (42 missing values detected).
+    \item \textbf{Normalization}: standardization using mean/std stored in the checkpoint.
+    \item \textbf{Delta conversion}: $z \to \delta$ (cf.\ above).
+    \item \textbf{$\Delta t$ computation}: $\Delta t_0 = \mu_{\Delta t}$, $\Delta t_t = t_t - t_{t-1}$, then normalization.
+    \item \textbf{Masked encoding} (batches of 256): call to \texttt{encode\_masked()} returning $(B, 14, 128)$.
+    \item \textbf{Saving}: concatenation into an array \texttt{(N, 14, 128)} float32.
 \end{enumerate}
 
-La fonction d'encodage masqué opère directement sur les internals du modèle :
+The masked encoding function operates directly on the model internals:
 
 \begin{lstlisting}[language=Python]
 def encode_masked(model, values, dt, n_context=10):
@@ -296,52 +296,52 @@ def encode_masked(model, values, dt, n_context=10):
     return x
 \end{lstlisting}
 
-\subsection{Format de sortie}
+\subsection{Output format}
 
-Un répertoire par tour dans \texttt{D:/joint\_dataset\_traj\_embedding/<tour>/} :
+One directory per tower in \texttt{D:/joint\_dataset\_traj\_embedding/<tower>/}:
 
 \begin{lstlisting}[language=bash]
-embeddings.npy    # float32  (N, 14, 128)  -- sortie encodeur, 14 timesteps
+embeddings.npy    # float32  (N, 14, 128)  -- encoder output, 14 timesteps
 metadata.npz      # sample_indices, icao24, callsigns, timestamps, raw_features
 \end{lstlisting}
 
-La dimension totale de l'embedding est $14 \times 128 = 1792$, ce qui sera la dimension d'entrée du projecteur de trajectoires lors de l'apprentissage contrastif (après aplatissement).
+The total embedding dimension is $14 \times 128 = 1792$, which will be the input dimension of the trajectory projector during contrastive learning (after flattening).
 
-\subsection{Résumé des paramètres}
+\subsection{Parameter summary}
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Paramètre} & \textbf{Valeur} \\
+\textbf{Parameter} & \textbf{Value} \\
 \midrule
-Features d'entrée   & 6 (lon, lat, alt, vel, track, vrate) \\
-Séquence totale     & 14 timesteps \\
-Contexte visible    & 10 timesteps \\
-Futur masqué        & 4 timesteps \\
+Input features      & 6 (lon, lat, alt, vel, track, vrate) \\
+Total sequence      & 14 timesteps \\
+Visible context     & 10 timesteps \\
+Masked future       & 4 timesteps \\
 $d_\text{model}$    & 128 \\
-Taille de batch     & 256 \\
-Sortie              & $(N, 14, 128)$ float32 \\
-Dimension aplatie   & $14 \times 128 = 1792$ \\
+Batch size          & 256 \\
+Output              & $(N, 14, 128)$ float32 \\
+Flattened dimension & $14 \times 128 = 1792$ \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 % ============================================================
-\section{Alignement des paires voix--trajectoire}
+\section{Voice--trajectory pair alignment}
 % ============================================================
 
-L'alignement entre embeddings vocaux et trajectoires repose sur le champ \texttt{sample\_index}. Lors du chargement pour l'entraînement contrastif, un dictionnaire \texttt{index $\to$ position} est construit pour chaque modalité, et seuls les indices présents dans les \textbf{deux} ensembles sont conservés. Après intersection sur les 8 tours, \textbf{52\,285 paires alignées} sont disponibles.
+Alignment between voice and trajectory embeddings relies on the \texttt{sample\_index} field. During loading for contrastive training, an \texttt{index $\to$ position} dictionary is built for each modality, and only indices present in \textbf{both} sets are retained. After intersection over the 8 towers, \textbf{52\,285 aligned pairs} are available.
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Grandeur} & \textbf{Valeur} \\
+\textbf{Quantity} & \textbf{Value} \\
 \midrule
-Paires totales         & 52\,285 \\
-Split entraînement     & 47\,056 (90\%) \\
-Split validation       & 5\,229 (10\%) \\
-Dimension voix (Whisper) & 1280 \\
-Dimension trajectoire  & $14 \times 128 = 1792$ \\
+Total pairs               & 52\,285 \\
+Training split            & 47\,056 (90\%) \\
+Validation split          & 5\,229 (10\%) \\
+Voice dimension (Whisper) & 1280 \\
+Trajectory dimension      & $14 \times 128 = 1792$ \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -350,6 +350,6 @@ Dimension trajectoire  & $14 \times 128 = 1792$ \\
 \section{Conclusion}
 % ============================================================
 
-Le pipeline d'inférence produit des embeddings fixes et alignés pour les deux modalités. Les embeddings Whisper (1280D) capturent la sémantique globale des communications ATC, comme le montrent les projections UMAP. Les embeddings du MAE trajectoire (1792D) encodent la dynamique de vol tout en cachant le futur, ce qui contraint l'encodeur à former des représentations anticipatoires. Ces deux espaces sont ensuite alignés par apprentissage contrastif, décrit dans le rapport complémentaire.
+The inference pipeline produces fixed and aligned embeddings for both modalities. Whisper embeddings (1280D) capture the global semantics of ATC communications, as shown by the UMAP projections. Trajectory MAE embeddings (1792D) encode flight dynamics while hiding the future, which constrains the encoder to form anticipatory representations. These two spaces are then aligned by contrastive learning, described in the companion report.
 
 \end{document}

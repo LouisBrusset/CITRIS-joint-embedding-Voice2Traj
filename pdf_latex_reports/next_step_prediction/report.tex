@@ -2,7 +2,7 @@
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage[french]{babel}
+\usepackage[english]{babel}
 \usepackage{geometry}
 \geometry{margin=2.5cm}
 \usepackage{amsmath,amssymb}
@@ -39,10 +39,10 @@
 \definecolor{goodgreen}{RGB}{34,139,34}
 \definecolor{warnred}{RGB}{180,30,30}
 
-\title{\textbf{Prédiction des prochains steps de trajectoire}\\[0.5em]
-\large Évaluation directe et cross-modale voix$\to$trajectoire}
+\title{\textbf{Next Trajectory Step Prediction}\\[0.5em]
+\large Direct and cross-modal voice$\to$trajectory evaluation}
 \author{CITRIS Joint Embedding Voice2Traj}
-\date{Avril 2026}
+\date{April 2026}
 
 \begin{document}
 
@@ -51,25 +51,25 @@
 \newpage
 
 % ============================================================
-\section{Introduction et objectif}
+\section{Introduction and objective}
 % ============================================================
 
-Ce rapport évalue la capacité du pipeline complet à \textbf{prédire les 4 prochains steps} d'une trajectoire aérienne à partir de deux sources d'information :
+This report evaluates the capacity of the full pipeline to \textbf{predict the next 4 steps} of an aircraft trajectory from two sources of information:
 
 \begin{enumerate}
-    \item \textbf{Path A — direct} : les 10 premiers steps de la trajectoire ADS-B, encodés par le MAE Transformer pré-entraîné. Mesure la performance intrinsèque de l'encodeur.
-    \item \textbf{Path B — cross-modal} : une communication radio (phrase vocale ATC), transformée en latent trajectoire via le pipeline complet voix$\to$espace joint$\to$trajectoire. Mesure la qualité du transfert inter-modal.
+    \item \textbf{Path A --- direct}: the first 10 steps of the ADS-B trajectory, encoded by the pre-trained MAE Transformer. Measures the intrinsic performance of the encoder.
+    \item \textbf{Path B --- cross-modal}: a radio communication (ATC voice phrase), transformed into a trajectory latent via the full pipeline voice$\to$joint space$\to$trajectory. Measures the quality of inter-modal transfer.
 \end{enumerate}
 
-L'objectif applicatif est la \textit{prédiction de trajectoire guidée par les instructions verbales} : étant donné qu'un contrôleur ordonne ``\textit{climb and maintain flight level 350}'', peut-on prédire le comportement futur de l'aéronef ?
+The applicative goal is \textit{trajectory prediction guided by verbal instructions}: given that a controller orders ``\textit{climb and maintain flight level 350}'', can we predict the future behavior of the aircraft?
 
-\textbf{Convention :} toutes les prédictions sont en \textbf{delta z-scores}, c'est-à-dire des différences consécutives normalisées. Cette représentation est cohérente avec l'espace d'entraînement du MAE et naturellement adaptée aux instructions ATC qui décrivent des \textit{changements} (cap, altitude, vitesse).
+\textbf{Convention:} all predictions are in \textbf{delta z-scores}, i.e., normalized consecutive differences. This representation is consistent with the MAE training space and naturally adapted to ATC instructions that describe \textit{changes} (heading, altitude, speed).
 
 % ============================================================
-\section{Architecture et pipeline}
+\section{Architecture and pipeline}
 % ============================================================
 
-\subsection{Vue d'ensemble}
+\subsection{Overview}
 
 \begin{center}
 \begin{tikzpicture}[
@@ -82,9 +82,9 @@ L'objectif applicatif est la \textit{prédiction de trajectoire guidée par les 
     arr/.style={->, thick}
 ]
     % Path A
-    \node[box] (traj_in) {Trajectoire (14×6)};
-    \node[box, right=1.8cm of traj_in] (mae) {MAE Encoder\\(gelé)};
-    \node[box, right=1.8cm of mae] (reps) {Reps masquées\\$(B,4,128)$};
+    \node[box] (traj_in) {Trajectory (14×6)};
+    \node[box, right=1.8cm of traj_in] (mae) {MAE Encoder\\(frozen)};
+    \node[box, right=1.8cm of mae] (reps) {Masked reps\\$(B,4,128)$};
     \node[gbox, right=1.8cm of reps] (pred_a) {StepPredictor\\MLP};
 
     \draw[arr] (traj_in) -- (mae);
@@ -92,7 +92,7 @@ L'objectif applicatif est la \textit{prédiction de trajectoire guidée par les 
     \draw[arr] (reps) -- (pred_a);
 
     % Path B
-    \node[box, below=2.2cm of traj_in] (voice) {Voix (Whisper)\\$1280$D};
+    \node[box, below=2.2cm of traj_in] (voice) {Voice (Whisper)\\$1280$D};
     \node[box, right=1.8cm of voice] (ffnn) {FFNN Proj.\\$1280\!\to\!2048$};
     \node[obox, right=1.8cm of ffnn] (rnvp) {RealNVP\\$2048\!\to\!1792$};
     \node[box, right=1.8cm of rnvp] (reshape) {Reshape\\$(14,128)$};
@@ -103,7 +103,7 @@ L'objectif applicatif est la \textit{prédiction de trajectoire guidée par les 
     \draw[arr] (reshape) -- (pred_a);
 
     % Output
-    \node[gbox, right=1.3cm of pred_a] (out) {$\Delta$ prédit\\$(B,4,6)$};
+    \node[gbox, right=1.3cm of pred_a] (out) {Predicted $\Delta$\\$(B,4,6)$};
     \draw[arr] (pred_a) -- (out);
 
     % Labels
@@ -112,72 +112,72 @@ L'objectif applicatif est la \textit{prédiction de trajectoire guidée par les 
 \end{tikzpicture}
 \end{center}
 
-\subsection{Tête de prédiction : MAE \texttt{recon\_head}}
+\subsection{Prediction head: MAE \texttt{recon\_head}}
 
-Le MAE Transformer (repo voisin \texttt{CITRIS-modern-transformer-encoding}) possède une tête de reconstruction intégrée, entraînée durant le stage~1 :
+The MAE Transformer (sibling repo \texttt{CITRIS-modern-transformer-encoding}) has an integrated reconstruction head, trained during stage~1:
 \[
 \texttt{recon\_head} : \mathbb{R}^{128} \to \mathbb{R}^{6}
 \quad\text{(Linear 128→128, GELU, Linear 128→6)}
 \]
-Cette tête est appliquée à chacune des 4 positions masquées de la sortie encodeur. Elle prédit directement les \textbf{delta z-scores} des features $[\text{lon, lat, alt, vel, track, vrate}]$.
+This head is applied to each of the 4 masked positions of the encoder output. It directly predicts the \textbf{delta z-scores} of features $[\text{lon, lat, alt, vel, track, vrate}]$.
 
-\textbf{Insight clé} : pour le Path~A direct, aucun entraînement supplémentaire n'est nécessaire. Le MAE a déjà été entraîné à prédire les positions masquées depuis le contexte visible.
+\textbf{Key insight}: for direct Path~A, no additional training is required. The MAE was already trained to predict masked positions from the visible context.
 
-\subsection{StepPredictor (fine-tuning pour Path B)}
+\subsection{StepPredictor (fine-tuning for Path B)}
 
-Pour compenser le décalage de distribution entre les représentations issues du RealNVP et les représentations MAE originales, un \texttt{StepPredictor} est entraîné :
+To compensate for the distribution shift between RealNVP-derived representations and original MAE representations, a \texttt{StepPredictor} is trained:
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Paramètre} & \textbf{Valeur} \\
+\textbf{Parameter} & \textbf{Value} \\
 \midrule
-Entrée           & $(B, 4, 128)$ aplati en $(B, 512)$ \\
-Architecture     & Linear 512→512, GELU, LayerNorm, Linear 512→256, GELU, LayerNorm, Linear 256→24 \\
-Sortie           & $(B, 4, 6)$ delta z-scores \\
-Paramètres       & $\approx$~395\,k \\
+Input           & $(B, 4, 128)$ flattened to $(B, 512)$ \\
+Architecture    & Linear 512→512, GELU, LayerNorm, Linear 512→256, GELU, LayerNorm, Linear 256→24 \\
+Output          & $(B, 4, 6)$ delta z-scores \\
+Parameters      & $\approx$~395\,k \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Représentation delta z-score}
+\subsection{Delta z-score representation}
 
-Les trajectoires sont représentées comme des différences consécutives normalisées :
+Trajectories are represented as normalized consecutive differences:
 \[
 \delta_t = z_t - z_{t-1}, \quad z_t = \frac{x_t - \mu}{\sigma}
 \]
-La reconstruction des positions absolues se fait par cumsum :
+Reconstruction of absolute positions is done by cumsum:
 \[
 z_{10} = z_9 + \delta_{10}, \quad z_{11} = z_{10} + \delta_{11}, \quad \ldots
 \]
 \[
 x_t = z_t \cdot \sigma + \mu
 \]
-Cette représentation est avantageuse car les instructions ATC décrivent des changements (``climb 3000 feet'', ``turn left 30 degrees'') et non des positions absolues.
+This representation is advantageous because ATC instructions describe changes (``climb 3000 feet'', ``turn left 30 degrees'') rather than absolute positions.
 
 % ============================================================
-\section{Données}
+\section{Data}
 % ============================================================
 
 \begin{center}
 \begin{tabular}{lll}
 \toprule
-\textbf{Grandeur} & \textbf{Path A (direct)} & \textbf{Path B (cross-modal)} \\
+\textbf{Quantity} & \textbf{Path A (direct)} & \textbf{Path B (cross-modal)} \\
 \midrule
-Samples totaux           & 83\,223 & 52\,285 (paires appariées) \\
-Features par timestep    & 6 (lon, lat, alt, vel, track, vrate) & idem \\
-Steps de contexte        & 10 (steps 0--9) & — (voix seule) \\
-Steps prédits            & 4 (steps 10--13) & 4 (steps 10--13) \\
-Split val (10\%)         & 8\,322 & — \\
-Tours ATC                & 8 & 8 \\
+Total samples            & 83\,223 & 52\,285 (paired) \\
+Features per timestep    & 6 (lon, lat, alt, vel, track, vrate) & idem \\
+Context steps            & 10 (steps 0--9) & --- (voice only) \\
+Predicted steps          & 4 (steps 10--13) & 4 (steps 10--13) \\
+Val split (10\%)         & 8\,322 & --- \\
+ATC towers               & 8 & 8 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Les features suivent la convention de normalisation du MAE (\texttt{feature\_mean}, \texttt{feature\_std} issues du checkpoint \texttt{stage1\_transformer\_opensky\_v0}).
+Features follow the MAE normalization convention (\texttt{feature\_mean}, \texttt{feature\_std} from checkpoint \texttt{stage1\_transformer\_opensky\_v0}).
 
 % ============================================================
-\section{Entraînement du StepPredictor}
+\section{StepPredictor training}
 % ============================================================
 
 \subsection{Configuration}
@@ -185,45 +185,45 @@ Les features suivent la convention de normalisation du MAE (\texttt{feature\_mea
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Paramètre} & \textbf{Valeur} \\
+\textbf{Parameter} & \textbf{Value} \\
 \midrule
-Epochs             & 150 (early stopping à 150) \\
+Epochs             & 150 (early stopping at 150) \\
 Batch size         & 256 \\
-Optimiseur         & AdamW, lr=$10^{-3}$, wd=$10^{-4}$ \\
+Optimizer          & AdamW, lr=$10^{-3}$, wd=$10^{-4}$ \\
 LR scheduler       & ReduceLROnPlateau (factor 0.5, patience 7) \\
 Early stopping     & patience 20 \\
-Loss               & MSE sur les delta z-scores \\
+Loss               & MSE on delta z-scores \\
 Seed               & 42 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Courbe de loss}
+\subsection{Loss curve}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.82\textwidth]{../../results/next_step_prediction/loss_curve.png}
-    \caption{Évolution de la loss MSE (delta z-score) sur les époques d'entraînement. Train~$\approx 0.00223$, Val~$\approx 0.00654$ à l'époque~150. La gap train/val modérée indique un léger surapprentissage maîtrisé par le LR scheduler.}
+    \caption{MSE loss (delta z-score) evolution over training epochs. Train~$\approx 0.00223$, Val~$\approx 0.00654$ at epoch~150. The moderate train/val gap indicates slight overfitting controlled by the LR scheduler.}
 \end{figure}
 
-\textbf{Observations :}
+\textbf{Observations:}
 \begin{itemize}
-    \item La loss train descend jusqu'à $2.23 \times 10^{-3}$ à l'époque~150.
-    \item La loss val se stabilise autour de $6.5 \times 10^{-3}$ après l'époque~100.
-    \item Le LR scheduler a réduit le taux d'apprentissage de $10^{-3}$ à $1.25 \times 10^{-4}$.
-    \item \textbf{Pas d'early stopping déclenché}, le modèle continue d'améliorer doucement jusqu'à la limite des 150 époques.
+    \item Train loss decreases to $2.23 \times 10^{-3}$ at epoch~150.
+    \item Val loss stabilizes around $6.5 \times 10^{-3}$ after epoch~100.
+    \item The LR scheduler reduced the learning rate from $10^{-3}$ to $1.25 \times 10^{-4}$.
+    \item \textbf{No early stopping triggered}, the model continues improving slowly up to the 150-epoch limit.
 \end{itemize}
 
 % ============================================================
-\section{Résultats quantitatifs}
+\section{Quantitative results}
 % ============================================================
 
-\subsection{Tableau comparatif des trois chemins}
+\subsection{Comparative table of the three paths}
 
 \begin{center}
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Chemin} & \textbf{N} & \textbf{MSE global} & \textbf{t+1} & \textbf{t+2} & \textbf{t+3} & \textbf{t+4} \\
+\textbf{Path} & \textbf{N} & \textbf{Global MSE} & \textbf{t+1} & \textbf{t+2} & \textbf{t+3} & \textbf{t+4} \\
 \midrule
 \textcolor{goodgreen}{\textbf{A: MAE direct}} & 83\,223 & \textbf{0.0709} & 0.0789 & 0.0753 & 0.0677 & 0.0617 \\
 B: StepPredictor    & 52\,285 & 0.7101 & 0.7318 & 0.6792 & 0.6100 & 0.8195 \\
@@ -232,12 +232,12 @@ B: StepPredictor    & 52\,285 & 0.7101 & 0.7318 & 0.6792 & 0.6100 & 0.8195 \\
 \end{tabular}
 \end{center}
 
-\subsection{MSE par feature}
+\subsection{MSE per feature}
 
 \begin{center}
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Chemin} & \textbf{lon} & \textbf{lat} & \textbf{alt} & \textbf{vel} & \textbf{track} & \textbf{vrate} \\
+\textbf{Path} & \textbf{lon} & \textbf{lat} & \textbf{alt} & \textbf{vel} & \textbf{track} & \textbf{vrate} \\
 \midrule
 A: MAE direct    & 0.0043 & 0.0022 & 0.0085 & 0.0155 & 0.1556 & 0.2394 \\
 B: StepPredictor & 0.0141 & 0.0104 & 0.0224 & 0.1088 & 1.9977 & 2.1072 \\
@@ -246,12 +246,12 @@ B: MAE zero-shot & 0.6913 & 0.4432 & 1.2813 & 0.8120 & 0.6688 & 8.1932 \\
 \end{tabular}
 \end{center}
 
-\subsection{Coefficient de détermination R²}
+\subsection{R² coefficient of determination}
 
 \begin{center}
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Chemin} & \textbf{lon} & \textbf{lat} & \textbf{alt} & \textbf{vel} & \textbf{track} & \textbf{vrate} \\
+\textbf{Path} & \textbf{lon} & \textbf{lat} & \textbf{alt} & \textbf{vel} & \textbf{track} & \textbf{vrate} \\
 \midrule
 A: MAE direct    & 0.215 & 0.241 & 0.105 & 0.005 & 0.016 & 0.015 \\
 B: StepPredictor & 0.012 & 0.001 & 0.034 & 0.005 & 0.000 & 0.000 \\
@@ -261,172 +261,172 @@ B: MAE zero-shot & 0.000 & 0.000 & 0.003 & 0.003 & 0.000 & 0.000 \\
 \end{center}
 
 % ============================================================
-\section{Analyse des résultats par feature}
+\section{Feature-wise results analysis}
 % ============================================================
 
-\subsection{Comparaison MSE par step}
+\subsection{MSE comparison per step}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/01_step_mse_bar.png}
-        \caption{MSE par step futur}
+        \caption{MSE per future step}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/02_feature_mse_bar.png}
-        \caption{MSE par feature}
+        \caption{MSE per feature}
     \end{subfigure}
-    \caption{Comparaison des trois chemins. Path A (bleu) domine largement. La feature \texttt{vrate} est systématiquement la plus difficile.}
+    \caption{Comparison of the three paths. Path A (blue) dominates clearly. The \texttt{vrate} feature is systematically the hardest.}
 \end{figure}
 
-\subsection{Heatmap MSE step $\times$ feature}
+\subsection{MSE heatmap step $\times$ feature}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/03_mse_heatmaps.png}
-    \caption{Heatmap de la MSE pour chaque combinaison (step futur, feature). Les features de position (lon, lat) sont bien prédites. Le cap (\texttt{track}) et la vitesse verticale (\texttt{vrate}) sont les plus difficiles pour tous les chemins, reflétant leur plus grande variabilité dans les manœuvres ATC.}
+    \caption{MSE heatmap for each (future step, feature) combination. Position features (lon, lat) are well predicted. Heading (\texttt{track}) and vertical speed (\texttt{vrate}) are the hardest for all paths, reflecting their higher variability in ATC maneuvers.}
 \end{figure}
 
-\textbf{Analyse :} La MSE sur \texttt{vrate} (vitesse verticale) est 50× plus élevée que sur \texttt{lon}/\texttt{lat}. Ceci est attendu : la vitesse verticale change brutalement lors des instructions de montée/descente, tandis que la position horizontale évolue plus graduellement.
+\textbf{Analysis:} MSE on \texttt{vrate} (vertical speed) is 50$\times$ higher than on \texttt{lon}/\texttt{lat}. This is expected: vertical speed changes abruptly during climb/descent instructions, while horizontal position evolves more gradually.
 
-\subsection{Distribution des erreurs}
+\subsection{Error distribution}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/09_error_histograms.png}
-    \caption{Distribution des erreurs signées (prédiction $-$ vérité) par feature. Path A (bleu) : distribution étroite et centrée sur 0. Path B (orange/rouge) : distribution élargie, indiquant un manque de précision mais sans biais systématique notable.}
+    \caption{Distribution of signed errors (prediction $-$ truth) per feature. Path A (blue): narrow distribution centered on 0. Path B (orange/red): wider distribution, indicating lack of precision but without notable systematic bias.}
 \end{figure}
 
 % ============================================================
-\section{Analyse de la qualité de prédiction}
+\section{Prediction quality analysis}
 % ============================================================
 
-\subsection{Distribution des erreurs par échantillon}
+\subsection{Per-sample error distribution}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/04_error_boxplots.png}
-        \caption{Boxplots (échelle log)}
+        \caption{Boxplots (log scale)}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/05_error_cdf.png}
-        \caption{CDF de la MSE par échantillon}
+        \caption{CDF of per-sample MSE}
     \end{subfigure}
-    \caption{Distribution de la MSE par échantillon. Path A a la médiane la plus basse. Le Path B zero-shot a une longue queue d'erreurs élevées due au décalage de distribution.}
+    \caption{Per-sample MSE distribution. Path A has the lowest median. Path B zero-shot has a long tail of high errors due to distribution shift.}
 \end{figure}
 
-\subsection{Prédiction vs réalité}
+\subsection{Prediction vs ground truth}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/07_scatter_pred_actual.png}
-    \caption{Scatter plot (prédit vs réel) par feature. Une bonne prédiction aligne les points sur la diagonale. Path A montre un alignement raisonnable pour lon/lat/alt. Le R² faible sur track/vrate reflète la variabilité élevée de ces features.}
+    \caption{Scatter plot (predicted vs actual) per feature. Good prediction aligns points on the diagonal. Path A shows reasonable alignment for lon/lat/alt. Low R² on track/vrate reflects the high variability of these features.}
 \end{figure}
 
-\subsection{Profil moyen de trajectoire}
+\subsection{Average trajectory profile}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/10_average_trajectory.png}
-    \caption{Trajectoire moyenne (en unités physiques) : valeur attendue $\pm 1\sigma$ sur les 4 steps futurs. Path A suit fidèlement le ground truth. Path B montre un décalage systématique, surtout pour track et vrate.}
+    \caption{Average trajectory (in physical units): expected value $\pm 1\sigma$ over the 4 future steps. Path A faithfully follows the ground truth. Path B shows a systematic offset, especially for track and vrate.}
 \end{figure}
 
-\subsection{Erreur absolue en unités physiques}
+\subsection{Absolute error in physical units}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/11_cumulative_raw_error.png}
-    \caption{Erreur absolue moyenne par step, en unités physiques (degrés, pieds, nœuds). Path A : erreur de position inférieure à 0.01° (lon/lat) et $\sim$50 ft (altitude). Path B (StepPredictor) : erreur de position $\sim$0.05°, toujours exploitable. Path B zero-shot : erreur trop élevée pour être utilisable directement.}
+    \caption{Mean absolute error per step, in physical units (degrees, feet, knots). Path A: position error below 0.01° (lon/lat) and $\sim$50 ft (altitude). Path B (StepPredictor): position error $\sim$0.05°, still usable. Path B zero-shot: error too high for direct use.}
 \end{figure}
 
 % ============================================================
-\section{Visualisations de trajectoires}
+\section{Trajectory visualizations}
 % ============================================================
 
-\subsection{Séquences complètes (context + futur)}
+\subsection{Full sequences (context + future)}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/14_full_sequence_best10.png}
-    \caption{10 meilleurs échantillons (plus faible MSE moyenne). Gris : 10 steps de contexte. Bleu plein : ground truth futur. Pointillés : prédictions. Les prédictions Path A (bleu) épousent fidèlement le ground truth sur ces meilleurs cas.}
+    \caption{10 best samples (lowest mean MSE). Gray: 10 context steps. Solid blue: future ground truth. Dashed: predictions. Path A predictions (blue) closely match the ground truth on these best cases.}
 \end{figure}
 
-\subsection{Trajectoires 3D (lon $\times$ lat $\times$ alt)}
+\subsection{3D trajectories (lon $\times$ lat $\times$ alt)}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/14b_3d_trajectories_best6.png}
-    \caption{6 meilleurs échantillons en vue 3D. La projection au sol (shadow) permet de lire simultanément la trajectoire horizontale et le profil d'altitude. Les prédictions Path A suivent le segment GT avec une précision visuellement bonne.}
+    \caption{6 best samples in 3D view. The ground projection (shadow) allows reading the horizontal trajectory and altitude profile simultaneously. Path A predictions follow the GT segment with visually good precision.}
 \end{figure}
 
-\subsection{Scatter géographique (endpoint t+4)}
+\subsection{Geographic scatter (endpoint t+4)}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/next_step_prediction/plots/12_latlon_scatter.png}
-    \caption{Position prédite au step t+4 vs position réelle en coordonnées géographiques. Les flèches indiquent le déplacement (GT $\to$ prédit). Path A : déplacements très courts, centrés sur 0. Path B : déplacements plus longs, révélant un biais résiduel dû au décalage de distribution du RealNVP.}
+    \caption{Predicted position at step t+4 vs actual position in geographic coordinates. Arrows indicate displacement (GT $\to$ predicted). Path A: very short displacements, centered on 0. Path B: longer displacements, revealing a residual bias due to RealNVP distribution shift.}
 \end{figure}
 
 % ============================================================
 \section{Discussion}
 % ============================================================
 
-\subsection{Path A : performances du MAE}
+\subsection{Path A: MAE performance}
 
-Le MAE direct atteint une MSE globale de \textbf{0.071} (delta z-score). En unités physiques, cela correspond à :
+The direct MAE achieves a global MSE of \textbf{0.071} (delta z-score). In physical units, this corresponds to:
 \begin{itemize}
-    \item Longitude/Latitude : erreur $< 0.01°$ ($\approx$ 1 km)
-    \item Altitude : erreur $\approx$ 50 ft
-    \item Vitesse sol : erreur $\approx$ 3 nœuds
-    \item \textbf{Cap et vitesse verticale} : les deux features les plus difficiles, avec un R² $< 0.02$
+    \item Longitude/Latitude: error $< 0.01°$ ($\approx$ 1 km)
+    \item Altitude: error $\approx$ 50 ft
+    \item Ground speed: error $\approx$ 3 knots
+    \item \textbf{Heading and vertical speed}: the two hardest features, with R² $< 0.02$
 \end{itemize}
 
-Les faibles R² sur \texttt{track} et \texttt{vrate} s'expliquent par leur haute variabilité conditionnelle : pour un même contexte de 10 steps, le cap futur peut varier selon les instructions du contrôleur, ce que le MAE ne peut pas anticiper sans information voix.
+The low R² on \texttt{track} and \texttt{vrate} is explained by their high conditional variability: for the same 10-step context, the future heading can vary depending on controller instructions, which the MAE cannot anticipate without voice information.
 
-\subsection{Path B : décalage de distribution}
+\subsection{Path B: distribution shift}
 
-L'écart entre Path A (MSE=0.071) et Path B StepPredictor (MSE=0.710) d'un facteur \textbf{10×} est la signature du \textbf{décalage de distribution} entre :
+The gap between Path A (MSE=0.071) and Path B StepPredictor (MSE=0.710) by a factor of \textbf{10$\times$} is the signature of the \textbf{distribution shift} between:
 \begin{itemize}
-    \item Les représentations MAE originales (issues de l'encoder sur trajectoires réelles)
-    \item Les représentations générées par le RealNVP depuis l'espace joint voix
+    \item Original MAE representations (from the encoder on real trajectories)
+    \item Representations generated by RealNVP from the voice joint space
 \end{itemize}
 
-La chaîne voix$\to$FFNN$\to$joint$\to$RealNVP introduce des erreurs à chaque étape. La perte contrastive n'aligne pas parfaitement les distributions marginales, seulement les paires appariées en moyenne.
+The voice$\to$FFNN$\to$joint$\to$RealNVP chain introduces errors at each step. The contrastive loss does not perfectly align marginal distributions, only paired pairs on average.
 
-\subsection{Path B zero-shot : effet de distribution}
+\subsection{Path B zero-shot: distribution effect}
 
-Le Path B zero-shot (MAE recon\_head appliqué directement aux latents RealNVP) donne une MSE de \textbf{2.015}, soit 28× plus élevée que Path A. Cela confirme que :
+Path B zero-shot (MAE recon\_head applied directly to RealNVP latents) gives an MSE of \textbf{2.015}, 28$\times$ higher than Path A. This confirms that:
 \begin{enumerate}
-    \item La \texttt{recon\_head} du MAE n'est pas robuste hors distribution
-    \item Le fine-tuning du StepPredictor est indispensable (gain de 3× par rapport au zero-shot)
-    \item Il reste une marge d'amélioration significative pour réduire l'écart avec Path A
+    \item The MAE \texttt{recon\_head} is not robust out of distribution
+    \item StepPredictor fine-tuning is essential (3$\times$ gain over zero-shot)
+    \item There remains significant room for improvement to close the gap with Path A
 \end{enumerate}
 
-\subsection{Pistes d'amélioration}
+\subsection{Improvement directions}
 
 \begin{enumerate}
-    \item \textbf{Alignement des distributions} : ajouter une perte adversariale (discriminateur) pour forcer les latents RealNVP à ressembler aux latents MAE.
-    \item \textbf{Fine-tuning end-to-end} : dégeler partiellement le RealNVP et entraîner conjointement avec le StepPredictor.
-    \item \textbf{Augmentation cross-modale} : entraîner le StepPredictor sur un mélange de latents MAE et latents RealNVP pour améliorer la robustesse.
-    \item \textbf{Architecture plus profonde} : augmenter la capacité du StepPredictor (plus de couches, attention sur les 4 positions masquées).
-    \item \textbf{Prédiction autorégressive} : prédire step par step en ré-injectant chaque prédiction comme contexte pour améliorer la cohérence temporelle.
+    \item \textbf{Distribution alignment}: add an adversarial loss (discriminator) to force RealNVP latents to resemble MAE latents.
+    \item \textbf{End-to-end fine-tuning}: partially unfreeze the RealNVP and train jointly with the StepPredictor.
+    \item \textbf{Cross-modal augmentation}: train the StepPredictor on a mixture of MAE latents and RealNVP latents to improve robustness.
+    \item \textbf{Deeper architecture}: increase StepPredictor capacity (more layers, attention over the 4 masked positions).
+    \item \textbf{Autoregressive prediction}: predict step by step, re-injecting each prediction as context to improve temporal coherence.
 \end{enumerate}
 
 % ============================================================
 \section{Conclusion}
 % ============================================================
 
-Ce travail démontre deux choses distinctes :
+This work demonstrates two distinct things:
 
 \begin{enumerate}
-    \item \textbf{Le MAE Transformer est un bon prédicteur de trajectoire} (Path A, MSE=0.071). La représentation apprise par le masquage capture suffisamment le contexte pour extrapoler les 4 prochains steps avec une erreur de position inférieure à 1 km.
+    \item \textbf{The MAE Transformer is a good trajectory predictor} (Path A, MSE=0.071). The representation learned by masking captures enough context to extrapolate the next 4 steps with a position error below 1 km.
 
-    \item \textbf{La prédiction de trajectoire depuis la voix est possible mais imparfaite} (Path B, MSE=0.710 avec StepPredictor fine-tuné). Le pipeline complet voix$\to$trajectoire perd un facteur 10× de précision, principalement dû au décalage de distribution entre l'espace latent voix-projeté et l'espace latent MAE natif.
+    \item \textbf{Trajectory prediction from voice is possible but imperfect} (Path B, MSE=0.710 with fine-tuned StepPredictor). The full voice$\to$trajectory pipeline loses a factor of 10$\times$ in precision, mainly due to the distribution shift between the voice-projected latent space and the native MAE latent space.
 \end{enumerate}
 
-Ce résultat ouvre la voie à des travaux futurs : la prédiction de trajectoire guidée par les instructions verbales ATC est faisable, et des techniques d'alignement de distribution (adversarial, contrastive fine-tuning) pourraient combler une partie de l'écart.
+This result opens the way for future work: trajectory prediction guided by ATC verbal instructions is feasible, and distribution alignment techniques (adversarial, contrastive fine-tuning) could bridge part of the gap.
 
 \end{document}

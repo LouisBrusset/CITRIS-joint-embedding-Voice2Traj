@@ -2,7 +2,7 @@
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage[french]{babel}
+\usepackage[english]{babel}
 \usepackage{geometry}
 \geometry{margin=2.5cm}
 \usepackage{amsmath,amssymb}
@@ -36,10 +36,10 @@
     stringstyle=\color{orange!80!black},
 }
 
-\title{\textbf{Apprentissage Contrastif Joint Voix--Trajectoire}\\[0.5em]
-\large Architecture, entraînement et résultats}
+\title{\textbf{Joint Voice--Trajectory Contrastive Learning}\\[0.5em]
+\large Architecture, training and results}
 \author{CITRIS Joint Embedding Voice2Traj}
-\date{Avril 2026}
+\date{April 2026}
 
 \begin{document}
 
@@ -51,43 +51,43 @@
 \section{Introduction}
 % ============================================================
 
-Ce rapport décrit l'apprentissage contrastif permettant d'aligner les représentations latentes des \textbf{communications radio ATC} (voix) et des \textbf{trajectoires aériennes ADS-B} dans un espace joint commun. L'objectif est d'apprendre une fonction qui rapproche les embeddings d'une paire synchronisée (même vol, même fenêtre temporelle) tout en éloignant les paires non corrélées.
+This report describes the contrastive learning used to align the latent representations of \textbf{ATC radio communications} (voice) and \textbf{ADS-B aircraft trajectories} in a common joint space. The goal is to learn a function that brings the embeddings of a synchronized pair (same flight, same time window) closer together while pushing apart uncorrelated pairs.
 
-L'approche s'inspire de CLIP \cite{clip}: deux projecteurs (réseaux de neurones \textit{feed-forward}) mapent chaque modalité vers un espace joint de dimension 2048, et une perte InfoNCE symétrique mesure la qualité de l'alignement.
+The approach is inspired by CLIP \cite{clip}: two projectors (feed-forward neural networks) map each modality to a joint space of dimension 2048, and a symmetric InfoNCE loss measures the quality of the alignment.
 
 % ============================================================
-\section{Données d'entrée}
+\section{Input data}
 % ============================================================
 
-\subsection{Embeddings pré-calculés}
+\subsection{Pre-computed embeddings}
 
-Les entrées du modèle contrastif sont les embeddings extraits lors de la phase d'inférence (cf.\ rapport complémentaire) :
+The inputs to the contrastive model are the embeddings extracted during the inference phase (cf.\ companion report):
 
 \begin{center}
 \begin{tabular}{llll}
 \toprule
-\textbf{Modalité} & \textbf{Encodeur source} & \textbf{Dimension} & \textbf{Format} \\
+\textbf{Modality} & \textbf{Source encoder} & \textbf{Dimension} & \textbf{Format} \\
 \midrule
-Voix       & Whisper large-v3 (mean-pooled) & 1280  & H5 par tour \\
-Trajectoire & MAE Transformer (14 $\times$ 128, aplati) & 1792 & .npy par tour \\
+Voice       & Whisper large-v3 (mean-pooled) & 1280  & H5 per tower \\
+Trajectory  & MAE Transformer (14 $\times$ 128, flattened) & 1792 & .npy per tower \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Alignement et statistiques}
+\subsection{Alignment and statistics}
 
-Les paires sont alignées par \texttt{sample\_index}. Seuls les indices présents dans les deux modalités pour une même tour sont conservés.
+Pairs are aligned by \texttt{sample\_index}. Only indices present in both modalities for the same tower are retained.
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Grandeur} & \textbf{Valeur} \\
+\textbf{Quantity} & \textbf{Value} \\
 \midrule
-Paires totales         & 52\,285 \\
-Split entraînement (90\%) & 47\,056 \\
-Split validation (10\%) & 5\,229 \\
-Taille de batch         & 512 \\
-Nombre de tours         & 8 \\
+Total pairs              & 52\,285 \\
+Training split (90\%)    & 47\,056 \\
+Validation split (10\%)  & 5\,229 \\
+Batch size               & 512 \\
+Number of towers         & 8 \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -96,26 +96,26 @@ Nombre de tours         & 8 \\
 \section{Architecture}
 % ============================================================
 
-\subsection{Projecteurs FFNN}
+\subsection{FFNN Projectors}
 
-Les deux projecteurs partagent la même architecture FFNN à une couche cachée :
+Both projectors share the same single-hidden-layer FFNN architecture:
 
 \begin{center}
 \begin{tabular}{lccc}
 \toprule
-\textbf{Projecteur} & \textbf{Entrée} & \textbf{Caché} & \textbf{Sortie} \\
+\textbf{Projector} & \textbf{Input} & \textbf{Hidden} & \textbf{Output} \\
 \midrule
-Voix       & 1280 & 4096 & 2048 \\
-Trajectoire & 1792 & 4096 & 2048 \\
+Voice       & 1280 & 4096 & 2048 \\
+Trajectory  & 1792 & 4096 & 2048 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Chaque couche cachée est suivie d'une activation \textbf{GELU} et d'un \textbf{Dropout} ($p = 0.2$). La couche de sortie est linéaire (pas d'activation). Le nombre de paramètres est d'environ 13.6M pour le projecteur voix et 15.7M pour le projecteur trajectoire.
+Each hidden layer is followed by a \textbf{GELU} activation and \textbf{Dropout} ($p = 0.2$). The output layer is linear (no activation). The number of parameters is approximately 13.6M for the voice projector and 15.7M for the trajectory projector.
 
-\begin{lstlisting}[language=Python, caption={Définition du projecteur FFNN}]
+\begin{lstlisting}[language=Python, caption={FFNN projector definition}]
 FFNN(
-    input_dim  = 1280,    # ou 1792 pour les trajectoires
+    input_dim  = 1280,    # or 1792 for trajectories
     output_dim = 2048,
     hidden_dims = [4096],
     activation  = nn.GELU(),
@@ -123,7 +123,7 @@ FFNN(
 )
 \end{lstlisting}
 
-\subsection{Schéma global}
+\subsection{Overall diagram}
 
 \begin{center}
 \begin{tikzpicture}[
@@ -131,12 +131,12 @@ FFNN(
     jbox/.style={rectangle, rounded corners, draw, fill=orange!20, text centered, minimum height=1cm, minimum width=3cm},
     myarrow/.style={->, thick}
 ]
-    \node[mybox] (voice_in) {Voix (1280D)};
-    \node[mybox, below=2cm of voice_in] (traj_in) {Trajectoire (1792D)};
-    \node[mybox, right=2.5cm of voice_in] (vproj) {Proj. Voix\\$1280\!\to\!4096\!\to\!2048$};
-    \node[mybox, right=2.5cm of traj_in]  (tproj) {Proj. Traj.\\$1792\!\to\!4096\!\to\!2048$};
-    \node[jbox, right=2.5cm of vproj, yshift=-1.25cm] (jspace) {Espace joint\\L2-normalisé (2048D)};
-    \node[below=0.6cm of jspace] (loss) {\textbf{Perte InfoNCE}};
+    \node[mybox] (voice_in) {Voice (1280D)};
+    \node[mybox, below=2cm of voice_in] (traj_in) {Trajectory (1792D)};
+    \node[mybox, right=2.5cm of voice_in] (vproj) {Voice Proj.\\$1280\!\to\!4096\!\to\!2048$};
+    \node[mybox, right=2.5cm of traj_in]  (tproj) {Traj. Proj.\\$1792\!\to\!4096\!\to\!2048$};
+    \node[jbox, right=2.5cm of vproj, yshift=-1.25cm] (jspace) {Joint space\\L2-normalized (2048D)};
+    \node[below=0.6cm of jspace] (loss) {\textbf{InfoNCE Loss}};
 
     \draw[myarrow] (voice_in) -- (vproj);
     \draw[myarrow] (traj_in)  -- (tproj);
@@ -147,16 +147,16 @@ FFNN(
 \end{center}
 
 % ============================================================
-\section{Fonction de perte InfoNCE}
+\section{InfoNCE loss function}
 % ============================================================
 
 \subsection{Formulation}
 
-La perte InfoNCE symétrique (CLIP-style) est calculée sur chaque batch de $B$ paires. Après normalisation L2 des embeddings projetés $\mathbf{v}_i$ et $\mathbf{t}_i$, la matrice de similarité cosinus est :
+The symmetric InfoNCE loss (CLIP-style) is computed on each batch of $B$ pairs. After L2 normalization of the projected embeddings $\mathbf{v}_i$ and $\mathbf{t}_i$, the cosine similarity matrix is:
 \[
 S_{ij} = \frac{\mathbf{v}_i^\top \mathbf{t}_j}{\tau}
 \]
-où $\tau$ est la \textbf{température apprise}. La perte est la moyenne des deux directions :
+where $\tau$ is the \textbf{learned temperature}. The loss is the average of both directions:
 \[
 \mathcal{L} = \frac{1}{2}\left[
     \underbrace{\frac{1}{B}\sum_{i=1}^B -\log \frac{e^{S_{ii}}}{\sum_{j=1}^B e^{S_{ij}}}}_{\mathcal{L}_{v \to t}}
@@ -165,30 +165,30 @@ où $\tau$ est la \textbf{température apprise}. La perte est la moyenne des deu
 \right]
 \]
 
-\subsection{Interprétation de la valeur de loss}
+\subsection{Loss value interpretation}
 
-La borne inférieure théorique est $\log(1) = 0$ (paires parfaitement distinguées). La valeur aléatoire est $\log(B) = \log(512) \approx 6.24$. En pratique :
+The theoretical lower bound is $\log(1) = 0$ (pairs perfectly distinguished). The random value is $\log(B) = \log(512) \approx 6.24$. In practice:
 \begin{itemize}
-    \item \textbf{Époque 1} : $\approx 6.19$ (proche du hasard, cohérent)
-    \item \textbf{Meilleur val} : $1.585$ (époque 231) --- le modèle classe correctement les paires bien en dessous de l'aléatoire
+    \item \textbf{Epoch 1}: $\approx 6.19$ (close to random, consistent)
+    \item \textbf{Best val}: $1.585$ (epoch 231) --- the model correctly ranks pairs well below random
 \end{itemize}
 
-\subsection{Température apprise}
+\subsection{Learned temperature}
 
-La température $\tau$ est paramétrée en log-espace ($\tau = \exp(\theta)$, avec $\theta$ appris) et contrainte dans l'intervalle $[0.04, 100]$. Une température faible accentue la discrimination des paires.
+The temperature $\tau$ is parameterized in log-space ($\tau = \exp(\theta)$, with $\theta$ learned) and constrained to the interval $[0.04, 100]$. A low temperature sharpens the discrimination between pairs.
 
 % ============================================================
-\section{Pipeline d'entraînement}
+\section{Training pipeline}
 % ============================================================
 
-\subsection{Optimiseur et callbacks}
+\subsection{Optimizer and callbacks}
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Composant} & \textbf{Configuration} \\
+\textbf{Component} & \textbf{Configuration} \\
 \midrule
-Optimiseur       & AdamW ($\beta_1=0.9$, $\beta_2=0.999$) \\
+Optimizer        & AdamW ($\beta_1=0.9$, $\beta_2=0.999$) \\
 Learning rate    & $10^{-4}$ (initial) \\
 Weight decay     & $10^{-4}$ \\
 Gradient clipping & $\|\nabla\|_2 \leq 1.0$ \\
@@ -199,209 +199,209 @@ Seed             & 42 \\
 \end{tabular}
 \end{center}
 
-\subsection{Reprise d'entraînement (\textit{resume})}
+\subsection{Training resumption}
 
-Deux checkpoints sont sauvegardés à chaque époque dans \texttt{checkpoints/contrastive/} :
+Two checkpoints are saved at each epoch in \texttt{checkpoints/contrastive/}:
 \begin{itemize}
-    \item \textbf{\texttt{best.pt}} : poids des modèles à la meilleure val\_loss (compact).
-    \item \textbf{\texttt{last.pt}} : état complet (poids, optimiseur, scheduler, early stopper, historique) pour reprise exacte.
+    \item \textbf{\texttt{best.pt}}: model weights at best val\_loss (compact).
+    \item \textbf{\texttt{last.pt}}: full state (weights, optimizer, scheduler, early stopper, history) for exact resumption.
 \end{itemize}
 
-Si \texttt{last.pt} existe au démarrage, l'entraînement reprend depuis l'époque suivante et le CSV de log est ouvert en mode \textit{append}.
+If \texttt{last.pt} exists at startup, training resumes from the next epoch and the log CSV is opened in \textit{append} mode.
 
-\subsection{Métriques de suivi}
+\subsection{Tracking metrics}
 
 \begin{description}
-    \item[InfoNCE train/val] : loss principale, deux directions séparément ($\mathcal{L}_{v\to t}$ et $\mathcal{L}_{t\to v}$).
-    \item[Recall@K] : calculé sur l'ensemble de validation complet. Pour chaque clip vocal, les 5\,229 trajectoires sont classées par similarité cosinus dans l'espace joint. R@K mesure la fraction d'échantillons où la vraie paire se trouve dans le top-K.
-    \item[Température $\tau$] : suivi de la valeur apprise.
-    \item[Learning rate] : suivi des réductions automatiques.
+    \item[InfoNCE train/val]: main loss, both directions separately ($\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$).
+    \item[Recall@K]: computed on the full validation set. For each voice clip, the 5\,229 trajectories are ranked by cosine similarity in the joint space. R@K measures the fraction of samples where the true pair falls in the top-K.
+    \item[Temperature $\tau$]: tracking of the learned value.
+    \item[Learning rate]: tracking of automatic reductions.
 \end{description}
 
-\subsection{Figures sauvegardées}
+\subsection{Saved figures}
 
 \begin{center}
 \begin{tabular}{ll}
 \toprule
-\textbf{Fichier} & \textbf{Contenu} \\
+\textbf{File} & \textbf{Content} \\
 \midrule
-\texttt{loss\_curves\_final.png}  & Loss train/val sur toutes les époques \\
-\texttt{loss\_directions.png}     & $\mathcal{L}_{v\to t}$ et $\mathcal{L}_{t\to v}$ séparément \\
-\texttt{temperature.png}          & Évolution de $\tau$ \\
-\texttt{recall\_at\_k.png}        & R@1, R@5, R@10 en validation \\
-\texttt{cosine\_similarity.png}   & Distribution positifs vs négatifs \\
-\texttt{learning\_rate.png}       & Schedule du LR \\
-\texttt{progress/epoch\_XXXX/}    & Plots intermédiaires tous les 10 époques \\
+\texttt{loss\_curves\_final.png}  & Train/val loss over all epochs \\
+\texttt{loss\_directions.png}     & $\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$ separately \\
+\texttt{temperature.png}          & Evolution of $\tau$ \\
+\texttt{recall\_at\_k.png}        & R@1, R@5, R@10 on validation \\
+\texttt{cosine\_similarity.png}   & Positives vs negatives distribution \\
+\texttt{learning\_rate.png}       & LR schedule \\
+\texttt{progress/epoch\_XXXX/}    & Intermediate plots every 10 epochs \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 % ============================================================
-\section{Déroulement de l'entraînement}
+\section{Training progress}
 % ============================================================
 
-\subsection{Phase 1 : Époques 1--100}
+\subsection{Phase 1: Epochs 1--100}
 
-L'entraînement initial s'est déroulé sur 100 époques avec les paramètres $\tau_{\min}=0.01$ et dropout~$=0.1$. L'évolution est visible sur les figures suivantes :
+Initial training ran for 100 epochs with parameters $\tau_{\min}=0.01$ and dropout~$=0.1$. The evolution is visible in the following figures:
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/progress/epoch_0100/loss_curves.png}
-    \caption{Courbe de loss à l'époque 100 (fin de la Phase 1). Train~$\approx 0.56$, Val~$\approx 1.87$.}
+    \caption{Loss curve at epoch 100 (end of Phase 1). Train~$\approx 0.56$, Val~$\approx 1.87$.}
 \end{figure}
 
-\noindent\textbf{Analyse :} Un écart train/val important (0.56 vs 1.87) indique un \textbf{surapprentissage}. Deux causes identifiées :
+\noindent\textbf{Analysis:} A large train/val gap (0.56 vs 1.87) indicates \textbf{overfitting}. Two identified causes:
 \begin{itemize}
-    \item La température $\tau$ était tombée à 0.032, en dessous du seuil recommandé de 0.07, ce qui rend le modèle trop ``confiant'' sur les négatifs du batch d'entraînement.
-    \item Le dropout de 0.1 était insuffisant pour régulariser des projecteurs à 14--16M paramètres.
+    \item The temperature $\tau$ had fallen to 0.032, below the recommended threshold of 0.07, making the model too ``confident'' on training batch negatives.
+    \item Dropout of 0.1 was insufficient to regularize projectors with 14--16M parameters.
 \end{itemize}
 
-\subsection{Phase 2 : Époques 101--246 (reprise avec corrections)}
+\subsection{Phase 2: Epochs 101--246 (resumption with corrections)}
 
-Trois corrections ont été appliquées avant de reprendre depuis \texttt{last.pt} :
+Three corrections were applied before resuming from \texttt{last.pt}:
 
 \begin{enumerate}
-    \item Plancher de température relevé de $\tau_{\min}=0.01$ à $\tau_{\min}=\mathbf{0.04}$
-    \item Dropout augmenté de $0.1$ à $\mathbf{0.2}$
-    \item Budget d'époques étendu à 300
+    \item Temperature floor raised from $\tau_{\min}=0.01$ to $\tau_{\min}=\mathbf{0.04}$
+    \item Dropout increased from $0.1$ to $\mathbf{0.2}$
+    \item Epoch budget extended to 300
 \end{enumerate}
 
-L'entraînement s'est arrêté par \textit{early stopping} à l'époque \textbf{246} (meilleur modèle à l'époque 231, patience=15).
+Training stopped by \textit{early stopping} at epoch \textbf{246} (best model at epoch 231, patience=15).
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/loss_curves_final.png}
-    \caption{Courbe de loss sur l'intégralité de l'entraînement (Phase 1 + Phase 2). Le meilleur val est atteint à l'époque 231.}
+    \caption{Loss curve over the full training (Phase 1 + Phase 2). Best val is reached at epoch 231.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{../../results/contrastive_training/loss_directions.png}
-    \caption{Loss par direction : voix$\to$trajectoire et trajectoire$\to$voix. Les deux directions convergent symétriquement.}
+    \caption{Loss by direction: voice$\to$trajectory and trajectory$\to$voice. Both directions converge symmetrically.}
 \end{figure}
 
 % ============================================================
-\section{Résultats quantitatifs}
+\section{Quantitative results}
 % ============================================================
 
-\subsection{Meilleur modèle (époque 231)}
+\subsection{Best model (epoch 231)}
 
 \begin{center}
 \begin{tabular}{lc}
 \toprule
-\textbf{Métrique} & \textbf{Valeur} \\
+\textbf{Metric} & \textbf{Value} \\
 \midrule
 Val loss InfoNCE      & 1.585 \\
 Train loss InfoNCE    & 0.450 \\
 R@1 (validation)      & \textbf{24.0\%} \\
 R@5 (validation)      & \textbf{61.0\%} \\
 R@10 (validation)     & \textbf{73.4\%} \\
-Température $\tau$    & 0.04 (plancher atteint) \\
-Learning rate final   & $1.56 \times 10^{-6}$ \\
+Temperature $\tau$    & 0.04 (floor reached) \\
+Final learning rate   & $1.56 \times 10^{-6}$ \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Comparaison avec la baseline aléatoire}
+\subsection{Comparison with the random baseline}
 
-Sans entraînement, une requête voix classe les 5\,229 trajectoires de validation dans un ordre aléatoire. Les métriques attendues au hasard sont :
+Without training, a voice query ranks the 5\,229 validation trajectories in random order. Expected metrics at random are:
 \[
-R@1_{\text{aléatoire}} \approx \frac{1}{5229} \approx 0.02\%
+R@1_{\text{random}} \approx \frac{1}{5229} \approx 0.02\%
 \qquad
-R@5_{\text{aléatoire}} \approx 0.10\%
+R@5_{\text{random}} \approx 0.10\%
 \qquad
-R@10_{\text{aléatoire}} \approx 0.19\%
+R@10_{\text{random}} \approx 0.19\%
 \]
 
-Le modèle appris surpasse la baseline d'un facteur $\approx \mathbf{1200\times}$ en R@1.
+The learned model outperforms the baseline by a factor of $\approx \mathbf{1200\times}$ in R@1.
 
-\subsection{Recall@K au fil de l'entraînement}
+\subsection{Recall@K during training}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/recall_at_k.png}
-    \caption{Évolution de R@1, R@5, R@10 sur l'ensemble de validation. La progression est régulière, avec convergence après l'époque 200.}
+    \caption{Evolution of R@1, R@5, R@10 on the validation set. Progress is steady, with convergence after epoch 200.}
 \end{figure}
 
-\subsection{Distribution des similarités cosinus}
+\subsection{Cosine similarity distribution}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.78\textwidth]{../../results/contrastive_training/cosine_similarity.png}
-    \caption{Distribution des similarités cosinus dans l'espace joint pour les paires positives (voix et trajectoire du même vol) et négatives (paires aléatoires). La séparation entre positifs et négatifs confirme que l'espace joint est discriminant.}
+    \caption{Distribution of cosine similarities in the joint space for positive pairs (voice and trajectory from the same flight) and negative pairs (random pairs). The separation between positives and negatives confirms that the joint space is discriminative.}
 \end{figure}
 
-\noindent La figure montre que les paires positives ont une similarité nettement plus élevée que les paires négatives, ce qui confirme que les deux projecteurs alignent correctement les deux modalités.
+\noindent The figure shows that positive pairs have a significantly higher similarity than negative pairs, confirming that both projectors correctly align the two modalities.
 
-\subsection{Température et learning rate}
+\subsection{Temperature and learning rate}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/contrastive_training/temperature.png}
-        \caption{Évolution de la température $\tau$}
+        \caption{Evolution of temperature $\tau$}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \includegraphics[width=\textwidth]{../../results/contrastive_training/learning_rate.png}
-        \caption{Schedule du learning rate}
+        \caption{Learning rate schedule}
     \end{subfigure}
-    \caption{Dynamique des hyperparamètres appris et ajustés pendant l'entraînement.}
+    \caption{Dynamics of learned and adjusted hyperparameters during training.}
 \end{figure}
 
-La température $\tau$ a rapidement atteint le plancher $0.04$ dès le début de la Phase 2 et y est restée, indiquant que le modèle préfère une discrimination très nette entre positifs et négatifs. Le LR a été réduit plusieurs fois par le scheduler ReduceLROnPlateau, atteignant $1.56 \times 10^{-6}$ à la fin.
+The temperature $\tau$ quickly reached the floor $0.04$ early in Phase 2 and remained there, indicating that the model prefers very sharp discrimination between positives and negatives. The LR was reduced several times by the ReduceLROnPlateau scheduler, reaching $1.56 \times 10^{-6}$ at the end.
 
 % ============================================================
 \section{Discussion}
 % ============================================================
 
-\subsection{Analyse du surapprentissage résiduel}
+\subsection{Analysis of residual overfitting}
 
-Même après les corrections de Phase 2, un écart train/val persiste (0.45 vs 1.59). Plusieurs facteurs expliquent cet écart :
+Even after Phase 2 corrections, a train/val gap persists (0.45 vs 1.59). Several factors explain this gap:
 
 \begin{itemize}
-    \item \textbf{Dimension des projecteurs} : 14--16M paramètres pour 47\,056 exemples d'entraînement est un ratio élevé.
-    \item \textbf{Température au plancher} : $\tau = 0.04$ crée une loss très ``piquée'' qui favorise la mémorisation des paires d'entraînement.
-    \item \textbf{Hétérogénéité des données} : les 8 tours couvrent des types de contrôle très différents (Ground, Tower, TRACON), ce qui peut créer une distribution de validation plus difficile.
+    \item \textbf{Projector size}: 14--16M parameters for 47\,056 training examples is a high ratio.
+    \item \textbf{Temperature at floor}: $\tau = 0.04$ creates a very ``sharp'' loss that favors memorization of training pairs.
+    \item \textbf{Data heterogeneity}: the 8 towers cover very different control types (Ground, Tower, TRACON), which may create a harder validation distribution.
 \end{itemize}
 
-\subsection{Pistes d'amélioration}
+\subsection{Improvement directions}
 
 \begin{enumerate}
-    \item \textbf{Réduire la taille des projecteurs} : essayer \texttt{HIDDEN\_DIM}~$=2048$ ou \texttt{JOINT\_DIM}~$=512$.
-    \item \textbf{Augmentation de données} : perturbations gaussiennes légères sur les embeddings voix/trajectoire.
-    \item \textbf{Température plus haute} : relever le plancher à 0.07 (valeur CLIP originale) pour moins mémoriser.
-    \item \textbf{Plus de données} : extension à d'autres aéroports pour augmenter la diversité.
+    \item \textbf{Reduce projector size}: try \texttt{HIDDEN\_DIM}~$=2048$ or \texttt{JOINT\_DIM}~$=512$.
+    \item \textbf{Data augmentation}: light Gaussian perturbations on voice/trajectory embeddings.
+    \item \textbf{Higher temperature}: raise the floor to 0.07 (original CLIP value) to reduce memorization.
+    \item \textbf{More data}: extension to other airports to increase diversity.
 \end{enumerate}
 
-\subsection{Progression intermédiaire}
+\subsection{Intermediate progress}
 
 \begin{figure}[H]
     \centering
     \begin{subfigure}[b]{0.32\textwidth}
         \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0050/loss_curves.png}
-        \caption{Époque 50}
+        \caption{Epoch 50}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.32\textwidth}
         \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0150/loss_curves.png}
-        \caption{Époque 150}
+        \caption{Epoch 150}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.32\textwidth}
         \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0230/loss_curves.png}
-        \caption{Époque 230}
+        \caption{Epoch 230}
     \end{subfigure}
-    \caption{Snapshots de la loss train/val à différentes étapes de l'entraînement.}
+    \caption{Snapshots of train/val loss at different stages of training.}
 \end{figure}
 
 % ============================================================
 \section{Conclusion}
 % ============================================================
 
-L'apprentissage contrastif joint voix--trajectoire produit un espace de 2048 dimensions dans lequel les embeddings des deux modalités sont alignés. Le modèle atteint un Recall@1 de 24\% sur 5\,229 paires de validation, soit environ 1200 fois mieux que la baseline aléatoire. Un surapprentissage résiduel est observé mais maîtrisé grâce au dropout (0.2), au plancher de température ($\tau_{\min}=0.04$), et à l'early stopping.
+Joint voice--trajectory contrastive learning produces a 2048-dimensional space in which the embeddings of both modalities are aligned. The model achieves a Recall@1 of 24\% on 5\,229 validation pairs, approximately 1200 times better than the random baseline. Residual overfitting is observed but kept under control through dropout (0.2), temperature floor ($\tau_{\min}=0.04$), and early stopping.
 
-Cet espace joint constitue la base pour des tâches en aval : récupération cross-modale (retrieval voix$\to$trajectoire), classification de phases de vol depuis l'audio, ou prédiction de trajectoire guidée par les instructions verbales.
+This joint space forms the basis for downstream tasks: cross-modal retrieval (voice$\to$trajectory), flight phase classification from audio, or trajectory prediction guided by verbal instructions.
 
 \begin{thebibliography}{9}
 \bibitem{clip}
