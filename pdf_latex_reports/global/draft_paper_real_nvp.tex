@@ -1,0 +1,194 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{bm}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref} % Pour les liens internes et URL
+
+% Pour les références bibliographiques
+\usepackage{cite}
+
+\title{RealNVP: Key Concepts for Bijective Mapping}
+\author{Louis Brusset}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This document summarizes the essential mathematical components of a \textbf{RealNVP} (Real Non-Volume Preserving)~\cite{realnvp2016} model, focusing on its use as a bijective transformation between two potentially different-dimensional spaces. We cover the affine coupling layer, the role of tanh clamping, activation normalization (\textbf{ActNorm}, introducted with Generative Flows)~\cite{glow2018}, handling of mismatched dimensions via padding, and the training objective for paired data.
+\end{abstract}
+
+\section{Normalizing Flows and Change of Variables}
+A normalizing flow models a complex probability distribution \(p_X(\mathbf{x})\) as a transformation \(f\) of a simple base distribution \(p_Z(\mathbf{z})\):
+\[
+\mathbf{x} = f^{-1}(\mathbf{z}), \quad \mathbf{z} \sim p_Z.
+\]
+By the change-of-variables formula, the log-likelihood of \(\mathbf{x}\) is
+\[
+\log p_X(\mathbf{x}) = \log p_Z\big(f(\mathbf{x})\big) + \log \big|\det J_f(\mathbf{x})\big|,
+\]
+where \(J_f\) is the Jacobian of \(f\). RealNVP~\cite{realnvp2016} constructs \(f\) as a composition of simple, invertible layers with a triangular Jacobian, making the determinant computation tractable.
+
+\section{Affine Coupling Layer}
+The core building block is the affine coupling layer. It partitions the input \(\mathbf{x} \in \mathbb{R}^D\) into two parts using a binary mask \(\mathbf{m} \in \{0,1\}^D\):
+\[
+\mathbf{x}_1 = \mathbf{x} \odot \mathbf{m}, \quad \mathbf{x}_2 = \mathbf{x} \odot (\mathbf{1} - \mathbf{m}),
+\]
+where \(\odot\) denotes element-wise multiplication. The transformation is defined as:
+\[
+\begin{cases}
+\mathbf{y}_1 = \mathbf{x}_1,\\[4pt]
+\mathbf{y}_2 = \mathbf{x}_2 \odot \exp\big(\mathbf{s}(\mathbf{x}_1)\big) + \mathbf{t}(\mathbf{x}_1),
+\end{cases}
+\]
+with \(\mathbf{s}, \mathbf{t}: \mathbb{R}^{d_1} \to \mathbb{R}^{d_2}\) being arbitrary functions (typically neural networks), and \(d_1 = \|\mathbf{m}\|_1\), \(d_2 = D - d_1\).
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\textwidth]{image_invertible_coupling.jpg}
+    \caption{Diagram of an affine coupling layer (inspired by~\cite{realnvp2016}). The part \(\mathbf{x}_1\) remains unchanged, while the part \(\mathbf{x}_2\) undergoes an affine transformation conditioned by \(\mathbf{x}_1\).}
+    \label{fig:coupling}
+\end{figure}
+
+The inverse is straightforward:
+\[
+\mathbf{x}_2 = \big(\mathbf{y}_2 - \mathbf{t}(\mathbf{x}_1)\big) \odot \exp\big(-\mathbf{s}(\mathbf{x}_1)\big), \quad \mathbf{x}_1 = \mathbf{y}_1.
+\]
+
+The Jacobian matrix of the forward transformation can be written using partial derivatives:
+\[
+J = \frac{\partial \mathbf{y}}{\partial \mathbf{x}} = 
+\begin{pmatrix}
+\frac{\partial \mathbf{y}_1}{\partial \mathbf{x}_1} & \frac{\partial \mathbf{y}_1}{\partial \mathbf{x}_2} \\[6pt]
+\frac{\partial \mathbf{y}_2}{\partial \mathbf{x}_1} & \frac{\partial \mathbf{y}_2}{\partial \mathbf{x}_2}
+\end{pmatrix}.
+\]
+
+Since \(\mathbf{y}_1 = \mathbf{x}_1\), we have \(\frac{\partial \mathbf{y}_1}{\partial \mathbf{x}_1} = I\) (the identity matrix) and \(\frac{\partial \mathbf{y}_1}{\partial \mathbf{x}_2} = 0\).  
+For the second part, \(\mathbf{y}_2 = \mathbf{x}_2 \odot \exp\big(\mathbf{s}(\mathbf{x}_1)\big) + \mathbf{t}(\mathbf{x}_1)\), so:
+\[
+\frac{\partial \mathbf{y}_2}{\partial \mathbf{x}_2} = \operatorname{diag}\big(\exp(\mathbf{s}(\mathbf{x}_1))\big), \qquad
+\frac{\partial \mathbf{y}_2}{\partial \mathbf{x}_1} = \text{(some matrix depending on derivatives of } \mathbf{s} \text{ and } \mathbf{t}\text{)}.
+\]
+
+Thus the Jacobian is block‑triangular:
+\[
+J = \begin{pmatrix}
+I & 0 \\[4pt]
+\frac{\partial \mathbf{y}_2}{\partial \mathbf{x}_1} & \operatorname{diag}\big(\exp(\mathbf{s}(\mathbf{x}_1))\big)
+\end{pmatrix}.
+\]
+
+The determinant of a block‑triangular matrix is the product of the determinants of the diagonal blocks, hence:
+\[
+\det J = \det(I) \cdot \det\big(\operatorname{diag}(\exp(\mathbf{s}))\big) = \prod_{j=1}^{d_2} \exp\big([\mathbf{s}(\mathbf{x}_1)]_j\big) = \exp\!\left(\sum_{j=1}^{d_2} [\mathbf{s}(\mathbf{x}_1)]_j\right).
+\]
+
+Therefore the log‑determinant simplifies to the sum of the scale parameters:
+\[
+\log \big|\det J\big| = \sum_{j=1}^{d_2} \big[\mathbf{s}(\mathbf{x}_1)\big]_j.
+\]
+
+\subsection{Mask Alternation}
+To ensure all dimensions are transformed, masks alternate between layers. A common choice for even \(D\) is:
+\[
+\mathbf{m}_A = [\underbrace{1,\dots,1}_{D/2},\underbrace{0,\dots,0}_{D/2}], \quad \mathbf{m}_B = \mathbf{1} - \mathbf{m}_A.
+\]
+Layers with \(\mathbf{m}_A\) and \(\mathbf{m}_B\) are stacked alternately.
+
+\section{Stabilizing the Scale with Tanh Clamping}
+Directly using the raw output of the neural network for \(\mathbf{s}\) can lead to extreme values of \(\exp(\mathbf{s})\), causing instability. A common remedy is to clamp \(\mathbf{s}\) via a tanh non-linearity with learnable parameters:
+\[
+\mathbf{s} = \alpha \cdot \tanh\big(\tilde{\mathbf{s}}\big) + \beta,
+\]
+where \(\tilde{\mathbf{s}}\) is the network output, and \(\alpha, \beta \in \mathbb{R}\) are learnable scalars (or per-dimension vectors). This bounds \(\mathbf{s}\) in the interval \([-\alpha+\beta,\ \alpha+\beta]\), and consequently \(\exp(\mathbf{s})\) is kept within a reasonable range.\\
+
+\textbf{Invertibility note:} This clamping transformation does not need to be invertible for the RealNVP model to remain invertible, because it is applied to the output of an internal network and only the resulting \(\mathbf{s}\) is used in the coupling layer; the raw value \(\tilde{\mathbf{s}}\) is never needed when inverting the flow. If, for any reason, one requires the inverse mapping from \(\mathbf{s}\) back to \(\tilde{\mathbf{s}}\), it is given elementwise by
+\[
+\tilde{\mathbf{s}} = \tanh^{-1}\!\left(\frac{\mathbf{s} - \beta}{\alpha}\right),
+\]
+which is valid because \(|\mathbf{s} - \beta| < |\alpha|\) (since \(\mathbf{s}\) is bounded by construction) and which can also be expressed using the natural logarithm as
+\[
+\tanh^{-1}\!\left(\frac{\mathbf{s} - \beta}{\alpha}\right) = \frac{1}{2} \ln\!\left(\frac{1 + \frac{\mathbf{s} - \beta}{\alpha}}{1 - \frac{\mathbf{s} - \beta}{\alpha}}\right),
+\]
+provided the argument lies in \((-1,1)\) (guaranteed by construction).
+
+\section{Active Normalization (ActNorm)}
+Introduced in Glow~\cite{glow2018}, ActNorm is a learnable, invertible normalization layer applied after each coupling layer. It performs an affine transformation per dimension:
+\[
+\mathbf{y} = (\mathbf{x} + \mathbf{u}) \odot \exp(\mathbf{v}),
+\]
+with parameters \(\mathbf{u}, \mathbf{v} \in \mathbb{R}^D\). The log-determinant of this transformation is constant with respect to the input and equals the sum of the scaling parameters:
+\[
+\log|\det J| = \sum_{j=1}^{D} \mathbf{v}_j.
+\]
+The inverse is \(\mathbf{x} = \mathbf{y} \odot \exp(-\mathbf{v}) - \mathbf{u}\).
+
+\subsection{Initialization}
+ActNorm is initialized using the first batch of data \(\{\mathbf{x}^{(i)}\}_{i=1}^B\):
+\[
+\mathbf{u} = -\frac{1}{B}\sum_i \mathbf{x}^{(i)}, \quad \mathbf{v} = -\log\left(\sqrt{\frac{1}{B}\sum_i (\mathbf{x}^{(i)} + \mathbf{u})^2}\right).
+\]
+This ensures the output has zero mean and unit variance at the start of training, improving conditioning.
+
+\subsection{Why ActNorm?}
+\begin{itemize}
+    \item It normalizes activations across dimensions, mitigating issues with varying scales.
+    \item It is data-dependent only during initialization; afterward it behaves as a regular trainable layer, unlike batch normalization which uses batch statistics.
+    \item Combined with affine coupling, it stabilizes and accelerates training.
+\end{itemize}
+
+\section{Handling Different Input/Output Dimensions with Padding}
+RealNVP inherently preserves dimensionality. To map between two spaces \(\mathcal{A} \subset \mathbb{R}^{d_A}\) and \(\mathcal{B} \subset \mathbb{R}^{d_B}\) with \(d_A \neq d_B\), we pad the smaller space to the larger dimension \(D = \max(d_A, d_B)\). Padding is typically done with zeros, either on the left or right. For a sample \(\mathbf{a} \in \mathbb{R}^{d_A}\), we form
+\[
+\tilde{\mathbf{a}} = [\mathbf{a}; \mathbf{0}_{D-d_A}] \quad \text{(right padding)}.
+\]
+The model then operates in \(\mathbb{R}^D\). After transformation, we extract the relevant dimensions:
+\[
+\hat{\mathbf{b}} = \text{first } d_B \text{ components of } f(\tilde{\mathbf{a}})
+\]
+(if right padding was used). The same padding is applied when mapping from \(\mathcal{B}\) to \(\mathcal{A}\). In the loss, padded dimensions are ignored.
+
+\section{Training Objective for Paired Data}
+When the goal is to learn a bijection between paired samples \((\mathbf{a}, \mathbf{b})\) from two spaces, we use a reconstruction loss with cycle consistency. Let \(f: \mathbb{R}^D \to \mathbb{R}^D\) be the flow. Define:
+\[
+\hat{\mathbf{b}} = \text{unpad}_B\big(f(\text{pad}_A(\mathbf{a}))\big), \quad
+\hat{\mathbf{a}} = \text{unpad}_A\big(f^{-1}(\text{pad}_B(\mathbf{b}))\big).
+\]
+The loss is the sum of mean squared errors in both directions:
+\[
+\mathcal{L} = \lambda_A \cdot \text{MSE}(\hat{\mathbf{a}}, \mathbf{a}) + \lambda_B \cdot \text{MSE}(\hat{\mathbf{b}}, \mathbf{b}),
+\]
+with optional weighting \(\lambda_A, \lambda_B\). This encourages the flow to satisfy \(f(\text{pad}_A(\mathbf{a})) \approx \text{pad}_B(\mathbf{b})\) and its inverse, effectively learning the mapping between the two empirical distributions without requiring an explicit prior.
+
+\section{Summary}
+RealNVP~\cite{realnvp2016} provides a flexible framework for learning invertible transformations. Key ingredients include:
+\begin{itemize}
+    \item Affine coupling layers with alternating masks, enabling tractable Jacobians.
+    \item Tanh clamping to stabilize the scale parameters.
+    \item ActNorm layers~\cite{glow2018} for improved conditioning.
+    \item Padding to handle mismatched dimensions.
+    \item A cycle-consistent reconstruction loss for paired-data scenarios.
+\end{itemize}
+These components together allow RealNVP to serve as a bijective mapper between arbitrary spaces, with applications in representation learning, domain adaptation, and more.
+
+% Bibliographie
+\begin{thebibliography}{9}
+
+\bibitem{realnvp2016}
+L. Dinh, J. Sohl-Dickstein, and S. Bengio.
+\newblock Density estimation using Real NVP.
+\newblock \emph{arXiv preprint arXiv:1605.08803}, 2016.
+\newblock \url{https://arxiv.org/abs/1605.08803}
+
+\bibitem{glow2018}
+D. P. Kingma and P. Dhariwal.
+\newblock Glow: Generative flow with invertible 1x1 convolutions.
+\newblock \emph{arXiv preprint arXiv:1807.03039}, 2018.
+\newblock \url{https://arxiv.org/abs/1807.03039}
+
+\end{thebibliography}
+
+\end{document}

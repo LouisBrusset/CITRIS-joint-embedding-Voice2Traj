@@ -1,0 +1,124 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage{hyperref}
+\usepackage{geometry}
+\geometry{top=1.8cm, bottom=1.8cm, left=1.8cm, right=1.8cm}
+
+\title{Foundational Element of a Decision-Making Model\\for Air Traffic Control}
+\author{%
+  \begin{tabular}{c@{\hspace{2cm}}c}
+    Louis Brusset & Alex Bayen \\
+    Mines Paris - PSL & CITRIS, UC Berkeley \\
+    \texttt{louis.brusset@etu.minesparis.psl.eu} & \texttt{bayen@berkeley.edu}
+  \end{tabular}%
+\date{}
+}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+\subsection{Context}
+In the past five years, the scientific literature has increasingly focused on the bottleneck of Large Language Models (LLMs) and sought to expand their capabilities to multimodal uses (VLM \& VLA). Several projects have already attempted to integrate these LLMs into Air Traffic Control (ATC) applications, such as incident report generation, assistance to ARTCC agents, and \textbf{trajectory prediction enhanced by ATC communications}~\cite{siaftp}. This proposal concentrates on the latter use case. The growing complexity of air traffic, especially in urban environments, calls for innovative solutions to assist controllers and enhance safety.
+
+\subsection{Project Objectives}
+However, the main drawbacks of LLMs—heavy computational requirements, autoregressivity, generation latency, and the non‑compactness of the prediction space—are precisely what prevent their integration into ATC. Indeed, ATC decision‑making applications must operate in \textbf{real time} without latency, be robust to missing context, and allow \textbf{post‑hoc explanation} of decisions. Explainability is especially important for transparency and to address potential legal issues. This is why our research has turned to the emerging field of \textbf{joint embeddings}. The concrete objective is to find the bidirectional mapping between ATC voice communications and aircraft trajectories, thereby enabling the \textbf{digitalization of low altitude ATC}. This mapping will allow us to predict trajectory from voice and vice‑versa, forming the core of a decision-support system.
+
+\subsection{Approach}
+A joint embedding architecture links two different data modalities—here, ATC voice communications and the trajectories of aircraft from their ADS‑B transponders. The principle is straightforward: both data modalities are projected into a common \textbf{latent space} and aligned so that each position in that space carries a shared semantic meaning across the two modalities. The field of joint embeddings is very young and has not yet been applied to this specific ATC problem. At a high level, our approach will enable several use cases: from a given trajectory, we can deduce the ATC instruction that likely produced it; conversely, from a spoken phrase, we can infer the corresponding flight path. Additionally, anomalies in test data can be detected by inconsistencies between the two modalities in the latent space.
+
+In this document, we briefly present the technical aspects of our project in terms of data acquisition and machine learning architecture, including its composition and training modalities. We conclude by outlining use cases and future research directions.
+
+\subsection{Legacy}
+This study will deliver several tangible outcomes:
+\begin{itemize}
+    \item \textbf{Trained components:} An xLSTM-based temporal trajectory encoder, a Transformer-based voice encoder, and a Real NVP invertible mapping.
+    \item \textbf{Workflows:} A trajectory prediction pipeline augmented by ATC voice, and a voice transcription system informed by trajectory context.
+    \item \textbf{Repositories:} After publication, all code and pre-trained models will be made available on GitHub to foster community improvements and reproducibility.
+    \item \textbf{Generative capabilities:} The bijective latent space will enable the generation of synthetic ATC voice-transcript pairs and corresponding trajectories, useful for training and simulation.
+\end{itemize}
+By providing these building blocks, we aim to accelerate research in AI-assisted air traffic management and lower the barrier for entry into this critical domain.
+
+\section{Open‑Source Data}
+Data are collected from free streams: \texttt{LiveATC.net}~\cite{liveatc} for voice and \texttt{OpenSky‑Network.com}~\cite{opensky} for ADS‑B data. The key challenge is to create a \textbf{bidirectional mapping} that can predict one modality from the other.
+
+To make the problem tractable initially, we introduce several simplifying assumptions:
+\begin{itemize}
+    \item Consider only single‑aircraft trajectories (one aircraft at a time).
+    \item Maintain an omniscient viewpoint (not from the aircraft’s reference frame).
+    \item Assume the latent space is linear and robust to interpolation (a strong hypothesis).
+\end{itemize}
+
+The dataset is constructed as follows:
+\begin{enumerate}
+    \item Chunk ATC audio and identify sentences and maneuvers.
+    \item Determine the aircraft involved in the maneuver.
+    \item Select ADS‑B points in a near past and near future for that specific aircraft.
+\end{enumerate}
+The pair consisting of the audio segment corresponding to the maneuver and the associated trajectory segment forms our dataset (see Figure~\ref{fig:data}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.6\textwidth]{image_data.png}
+    \caption{\textit{Illustrative example of the dataset linking the two types of data: ADS-B points along the flight path and the corresponding phrase relating to the maneuver in question in ATC communications.}}
+    \label{fig:data}
+\end{figure}
+
+\section{Proposed Architecture}
+Our architecture consists of several stages (see Figure~\ref{fig:architecture}). First, each modality is autoencoded into two separate spaces that capture their essential features while discarding modality‑specific redundancies (temporal dimension for ADS‑B, natural language abstraction for ATC communications). For structured trajectory data, we employ an improved LSTM variant: \textbf{xLSTM}~\cite{xlstm}. For voice, we use an open‑source ATC-finetuned Transformer Encoder to project the audio into its semantic representation space.
+
+Next, we apply a projection and \textbf{contrastive learning} technique to link the two modalities in a joint space and align them semantically. However, the projection step at this stage is non‑invertible. Therefore, in a second phase, we train a specifically \textbf{invertible} model, \textbf{Real NVP}~\cite{realnvp} (a member of the Normalizing Flows family), which provides a \textbf{bijective mapping} between each modality and the joint latent space.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{image_architecture2.png}
+    \caption{\textit{Two‑stage architecture: modality‑specific encoders, contrastive alignment, and invertible Real NVP flows for bidirectional mapping.}}
+    \label{fig:architecture}
+\end{figure}
+
+\section{Use Cases}
+
+\subsection{Bay Area Geography}
+We focus our study on the San Francisco Bay Area, specifically the region bounded by latitudes \(37.0^\circ N\) to \(38.50^\circ N\) and longitudes \(-123.0^\circ W\) to \(-121.5^\circ W\) (see Fig.~\ref{fig:bay_area}). This area encompasses three major international airports—San Francisco (SFO), Oakland (OAK), and San Jose (SJC)—as well as numerous general aviation (GA) airfields. The resulting airspace is among the most congested in the United States, with a complex mix of commercial, private, and training flights operating under both controlled and uncontrolled conditions. This makes it an ideal testbed for developing and validating our joint embedding approach. Looking ahead, the projected proliferation of eVTOL aircraft threatens to dramatically increase traffic density in this already busy airspace. Our tool is designed to assist ATC controllers in managing this impending surge in demand, helping to maintain safety and efficiency as urban air mobility scales up.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.4\textwidth]{image_bay_area.png}
+    \caption{\textit{Map of the San Francisco Bay Area showing major airports and typical flight routes.}}
+    \label{fig:bay_area}
+\end{figure}
+
+\subsection{Scenarios}
+With such an architecture, numerous applications become possible:
+\begin{itemize}
+    \item \textbf{Trajectory prediction corrected by ATC instructions:} The voice modality can refine the trajectory forecast.
+    \item \textbf{Anomaly detection:} Predicting voice from trajectory (or vice‑versa) can reveal inconsistencies, flagging potential incidents.
+    \item \textbf{Direct anomaly detection in latent space:} Unusual situations may manifest as outliers in the joint embedding space.
+\end{itemize}
+All these use cases benefit from simplified inference compared to LLMs, linear and interpolable outputs, and \textbf{exact post‑hoc explainability}. In essence, this architecture serves as the foundational block of an ATC “brain” with multiple potential applications.
+
+\section{Innovations and Next Steps}
+Future work will relax the initial assumptions, for instance by extending the model to multi‑aircraft scenarios using cross-attention mechanisms.
+
+The current architecture already presents several innovations:
+\begin{itemize}
+    \item Joint embeddings have rarely been applied to ATC, especially for linking voice and structured trajectory data.
+    \item Direct alignment on raw voice (rather than transcriptions) is uncommon and promises lower inference latency.
+    \item The \textbf{bidirectional, invertible flow} is a novel and promising direction. The two‑stage training strategy—first unsupervised contrastive alignment, followed by invertible mapping—is both innovative and ambitious.
+\end{itemize}
+
+\bibliographystyle{plain}
+\begin{thebibliography}{9}
+    \bibitem{siaftp} Y. Lyu et al., ``SIA-FTP: A Spoken Instruction Aware Flight Trajectory Prediction Framework,'' arXiv:2305.01661, 2023.
+    \bibitem{liveatc} LiveATC.net, \url{https://www.liveatc.net/}.
+    \bibitem{opensky} The OpenSky Network, \url{https://opensky-network.org/}.
+    \bibitem{xlstm} A. Becker et al., ``xLSTM: Extended Long Short-Term Memory,'' arXiv:2405.04517, 2024.
+    \bibitem{realnvp} L. Dinh et al., ``Density estimation using Real NVP,'' arXiv:1605.08803, ICLR 2017.
+\end{thebibliography}
+
+\end{document}

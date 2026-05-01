@@ -1,0 +1,150 @@
+\documentclass{article}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{authblk}
+
+\title{xLSTM: Extended Long Short-Term Memory for Advanced Sequence Modeling}
+\author{Louis Brusset \\ \texttt{louis.brusset@etu.minesparis.psl.eu}}
+\affil{CITRIS - Mines Paris PSL}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This document summarizes the Extended Long Short-Term Memory (xLSTM) architecture as introduced by Beck et al.~\cite{xlstm}. It revisits the classic LSTM, highlights its limitations for modern large-scale sequence tasks, and details the two core components of xLSTM—the sLSTM and mLSTM cells. The summary provides the mathematical formulations, the architectural motivations from a data science perspective, and a comparison with traditional LSTMs.
+\end{abstract}
+
+\section{Introduction}
+The Long Short-Term Memory (LSTM)~\cite{hochreiter1997lstm} has been a cornerstone of deep learning for sequential data, from natural language processing to time series forecasting. However, the rise of Transformers~\cite{vaswani2017attention} has highlighted three major limitations of LSTMs when scaling to large datasets and models: (i) difficulty in revising stored information, (ii) limited storage capacity due to scalar cell states, and (iii) lack of parallelizability across time steps.
+
+The xLSTM architecture~\cite{xlstm} directly addresses these issues by introducing exponential gating and novel memory structures. It proposes two new cell types—\textbf{sLSTM} (scalar LSTM) and \textbf{mLSTM} (matrix LSTM)—which are then integrated into residual blocks to form the full xLSTM model. This summary provides the theoretical foundations and mathematical formulations of these components.
+
+% Placeholder for Figure 1: xLSTM architecture overview
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\textwidth]{image_xlstm.png}
+    \caption{The extended LSTM (xLSTM) family. From left to right: original LSTM, new sLSTM and mLSTM cells, their integration into residual blocks, and the stacked xLSTM architecture. (Source: Beck et al., 2024)}
+    \label{fig:xlstm_overview}
+\end{figure}
+
+\section{Review of the Standard LSTM}
+The core LSTM idea is the constant error carousel, which mitigates vanishing gradients through an additive cell state update. The forward pass for a standard LSTM cell at time \(t\) is given by:
+\begin{align}
+\tilde{z}_t &= \mathbf{w}_z^\top \mathbf{x}_t + r_z h_{t-1} + b_z, 
+\quad z_t = \varphi(\tilde{z}_t) \qquad \text{(cell input)} \\
+\tilde{i}_t &= \mathbf{w}_i^\top \mathbf{x}_t + r_i h_{t-1} + b_i, 
+\quad i_t = \sigma(\tilde{i}_t) \qquad \text{(input gate)} \\
+\tilde{f}_t &= \mathbf{w}_f^\top \mathbf{x}_t + r_f h_{t-1} + b_f, 
+\quad f_t = \sigma(\tilde{f}_t) \qquad \text{(forget gate)} \\
+\tilde{o}_t &= \mathbf{w}_o^\top \mathbf{x}_t + r_o h_{t-1} + b_o, 
+\quad o_t = \sigma(\tilde{o}_t) \qquad \text{(output gate)} \\
+c_t &= f_t \odot c_{t-1} + i_t \odot z_t \qquad \text{(cell state)} \\
+h_t &= o_t \odot \psi(c_t) \qquad \text{(hidden state)}
+\end{align}
+where \(\sigma\) is the sigmoid function, \(\varphi\) and \(\psi\) are typically \(\tanh\), and \(\odot\) denotes element-wise multiplication. The recurrent weights \(r\) connect the previous hidden state \(h_{t-1}\) to the gates.
+
+\section{Limitations of the Standard LSTM}
+From a data science perspective, three key limitations hinder the LSTM's performance on complex, long-range sequence tasks:
+\begin{itemize}
+    \item \textbf{Inability to revise storage decisions}: Once information is written to the cell state, it is difficult to overwrite or revise it when new, contradictory evidence arrives. This is problematic for tasks like tracking the most relevant item in a sequence.
+    \item \textbf{Limited storage capacity}: The cell state \(c_t\) is a single vector, forcing the network to compress all relevant history into a fixed-size representation. This leads to poor performance on tasks requiring memory of many details, such as predicting rare tokens.
+    \item \textbf{Lack of parallelizability}: The hidden-hidden recurrent connections (\(r \cdot h_{t-1}\)) create a sequential dependency that prevents parallel processing across the time dimension, making training on long sequences slow.
+\end{itemize}
+
+\section{The xLSTM Architecture}
+xLSTM overcomes these limitations through two main innovations: exponential gating and new memory structures. This gives rise to two new cell types.
+
+\subsection{sLSTM: Scalar LSTM with Exponential Gating}
+The sLSTM cell retains a scalar memory and introduces exponential gates to allow for revision of stored information. To stabilize training with exponential activations, it adds a normalizer state \(n_t\) and a stabilizer state \(m_t\). The forward pass is:
+\begin{align}
+\tilde{z}_t &= \mathbf{w}_z^\top \mathbf{x}_t + r_z h_{t-1} + b_z, 
+\quad z_t = \varphi(\tilde{z}_t) \qquad \text{(cell input)} \label{eq:slstm_z} \\
+\tilde{i}_t &= \mathbf{w}_i^\top \mathbf{x}_t + r_i h_{t-1} + b_i, 
+\quad i_t = \exp(\tilde{i}_t) \qquad \text{(exponential input gate)} \label{eq:slstm_i} \\
+\tilde{f}_t &= \mathbf{w}_f^\top \mathbf{x}_t + r_f h_{t-1} + b_f, 
+\quad f_t = \sigma(\tilde{f}_t) \ \text{or} \ \exp(\tilde{f}_t) \qquad \text{(forget gate)} \label{eq:slstm_f} \\
+\tilde{o}_t &= \mathbf{w}_o^\top \mathbf{x}_t + r_o h_{t-1} + b_o, 
+\quad o_t = \sigma(\tilde{o}_t) \qquad \text{(output gate)} \label{eq:slstm_o} \\
+m_t &= \max(\log(f_t) + m_{t-1}, \log(i_t)) \qquad \text{(stabilizer state)} \label{eq:slstm_m} \\
+i_t' &= \exp(\log(i_t) - m_t), \quad f_t' = \exp(\log(f_t) + m_{t-1} - m_t) \qquad \text{(stabilized gates)} \label{eq:slstm_gates_stab} \\
+c_t &= f_t' \odot c_{t-1} + i_t' \odot z_t \qquad \text{(cell state)} \label{eq:slstm_c} \\
+n_t &= f_t' \odot n_{t-1} + i_t' \qquad \text{(normalizer state)} \label{eq:slstm_n} \\
+\tilde{h}_t &= c_t / n_t, \quad h_t = o_t \odot \tilde{h}_t \qquad \text{(hidden state)} \label{eq:slstm_h}
+\end{align}
+The exponential input gate (\(i_t\)) allows for sharp, rapid updates, and the stabilizer state \(m_t\) prevents numerical overflow. The normalizer state \(n_t\) ensures the hidden state \(\tilde{h}_t\) remains well-scaled, acting as a form of recurrent normalization. This design gives sLSTM the power to \textbf{revise its memory} when new inputs are highly relevant.
+
+\subsection{mLSTM: Matrix LSTM with Covariance Update}
+The mLSTM cell addresses the storage and parallelization limitations. It replaces the scalar cell state with a \textbf{matrix memory} \(C_t \in \mathbb{R}^{d \times d}\) and uses a covariance update rule. To enable full parallelization, it abandons the hidden-hidden recurrent connections. The forward pass for a sequential (non-parallel) view is:
+\begin{align}
+q_t &= \varphi_q(\mathbf{W}_q \mathbf{x}_t + \mathbf{b}_q) \qquad \text{(query)} \\
+k_t &= \varphi_k(\mathbf{W}_k \mathbf{x}_t + \mathbf{b}_k) \qquad \text{(key)} \\
+v_t &= \varphi_v(\mathbf{W}_v \mathbf{x}_t + \mathbf{b}_v) \qquad \text{(value)} \\
+i_t &= \exp(\mathbf{W}_i \mathbf{x}_t + \mathbf{b}_i) \qquad \text{(exponential input gate)} \\
+f_t &= \exp(\mathbf{W}_f \mathbf{x}_t + \mathbf{b}_f) \qquad \text{(exponential forget gate)} \\
+o_t &= \sigma(\mathbf{W}_o \mathbf{x}_t + \mathbf{b}_o) \qquad \text{(output gate)} \\
+C_t &= f_t \odot C_{t-1} + i_t \odot (v_t k_t^\top) \qquad \text{(matrix memory update)} \\
+n_t &= f_t \odot n_{t-1} + i_t \odot k_t \qquad \text{(normalizer state)} \\
+h_t &= o_t \odot (C_t q_t) \ / \ \max(|n_t^\top q_t|, 1) \qquad \text{(hidden state)}
+\end{align}
+The matrix memory \(C_t\) stores associations between keys and values, vastly increasing storage capacity. The update uses the outer product \(v_t k_t^\top\), similar to a fast weight programmer or a linear attention mechanism. Because there is no recurrence through \(h_{t-1}\) in the computation of \(q_t, k_t, v_t\), all time steps can be computed in parallel, making mLSTM \textbf{fully parallelizable} like a Transformer.
+
+% Placeholder for Figure 2: sLSTM cell diagram
+\begin{figure}[h]
+    \centering
+     \includegraphics[width=0.6\textwidth]{image_slstm.png}
+    \caption{The sLSTM cell structure with exponential gates and stabilizer state. (Source: Beck et al., 2024)}
+    \label{fig:slstm}
+\end{figure}
+
+% Placeholder for Figure 3: mLSTM cell diagram
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.6\textwidth]{image_mlstm.png}
+    \caption{The mLSTM cell with matrix memory and covariance update. (Source: Beck et al., 2024)}
+    \label{fig:mlstm}
+\end{figure}
+
+\subsection{xLSTM Blocks and Architecture}
+Individual sLSTM and mLSTM cells are embedded into residual blocks to form \textbf{xLSTM blocks}. Each block typically consists of a layer normalization, the xLSTM cell, and a residual connection. These blocks are then stacked to build the full \textbf{xLSTM architecture}, as illustrated in Figure~\ref{fig:xlstm_overview}. This modular, residual design facilitates training of deep networks.
+
+\section{Comparison: xLSTM vs. Standard LSTM}
+The following table summarizes the key differences from a data science perspective:
+\begin{table}[h]
+\centering
+\begin{tabular}{|p{3.5cm}|p{4cm}|p{4cm}|}
+\hline
+\textbf{Feature} & \textbf{Standard LSTM} & \textbf{xLSTM} \\
+\hline
+Memory Type & Scalar vector (\(c_t\)) & sLSTM: Scalar vector; mLSTM: Matrix (\(C_t\)) \\
+Gate Activation & Sigmoid (\( \sigma \)) & Sigmoid \& Exponential (\(\exp\)) \\
+Memory Revision & Difficult; limited by sigmoid gates & Enabled by exponential gates (sLSTM) \\
+Storage Capacity & Limited by hidden size & Vastly increased by matrix memory (mLSTM) \\
+Parallelization & Sequential (due to \(h_{t-1}\) recurrence) & sLSTM: Sequential; mLSTM: Fully parallelizable \\
+Core Strength & Simplicity, well-established & Scalability, long-range memory, revision capability \\
+\hline
+\end{tabular}
+\caption{Comparison of Standard LSTM and xLSTM components.}
+\label{tab:comparison}
+\end{table}
+
+\section{Conclusion}
+xLSTM modernizes the classic LSTM by incorporating exponential gating and advanced memory structures. The sLSTM provides enhanced revision capability, while the mLSTM offers massive storage and parallelizability. By combining these cells in a residual architecture, xLSTM aims to compete with state-of-the-art models like Transformers and State Space Models, particularly in large-scale sequence modeling tasks.
+
+\begin{thebibliography}{9}
+\bibitem{xlstm}
+Beck, M., P\"oppel, K., Spanring, M., Auer, A., Prudnikova, O., Kopp, M., Klambauer, G., Brandstetter, J., \& Hochreiter, S. (2024).
+\textit{xLSTM: Extended Long Short-Term Memory}.
+arXiv preprint arXiv:2405.04517.
+\url{https://arxiv.org/abs/2405.04517}
+
+\bibitem{hochreiter1997lstm}
+Hochreiter, S., \& Schmidhuber, J. (1997). Long short-term memory. \textit{Neural computation}, 9(8), 1735-1780.
+
+\bibitem{vaswani2017attention}
+Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., ... \& Polosukhin, I. (2017). Attention is all you need. \textit{Advances in neural information processing systems}, 30.
+\end{thebibliography}
+
+\end{document}
