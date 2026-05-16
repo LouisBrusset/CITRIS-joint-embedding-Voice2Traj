@@ -33,14 +33,15 @@ from scipy import stats as scipy_stats
 
 @dataclass
 class PathResult:
-    label:        str
-    color:        str
-    pred_deltas:  np.ndarray          # (N, N_FUTURE, N_FEATURES)  delta z-scores
-    gt_deltas:    np.ndarray          # (N, N_FUTURE, N_FEATURES)
-    last_z:       np.ndarray          # (N, N_FEATURES)  z-score at step N_CONTEXT-1
-    last_raw:     np.ndarray          # (N, N_FEATURES)  raw feature at step N_CONTEXT-1
-    metrics:      dict                = field(default_factory=dict)
-    past_raw:     np.ndarray | None   = None  # (N, N_CONTEXT, N_FEATURES) optional
+    label:          str
+    color:          str
+    pred_deltas:    np.ndarray          # (N, N_FUTURE, N_FEATURES)  delta z-scores
+    gt_deltas:      np.ndarray          # (N, N_FUTURE, N_FEATURES)
+    last_z:         np.ndarray          # (N, N_FEATURES)  z-score at step N_CONTEXT-1
+    last_raw:       np.ndarray          # (N, N_FEATURES)  raw feature at step N_CONTEXT-1
+    metrics:        dict                = field(default_factory=dict)
+    past_raw:       np.ndarray | None   = None  # (N, N_CONTEXT, N_FEATURES) optional
+    transcriptions: np.ndarray | None   = None  # (N,) array of str
 
     @property
     def n_samples(self) -> int:
@@ -919,6 +920,119 @@ def save_metrics_csv(paths: Sequence[PathResult], out: Path) -> Path:
 
 
 # ===========================================================================
+# 18. VOICE SHOWCASE — ATC phrase + past traj + voice-predicted future
+# ===========================================================================
+
+def plot_voice_showcase(
+    path_b:       PathResult,
+    feature_mean: np.ndarray,
+    feature_std:  np.ndarray,
+    out:          Path,
+    n_samples:    int = 4,
+    mode:         str = "best",
+    rng:          np.random.Generator | None = None,
+) -> Path:
+    """
+    Per-sample 2×2 panel layout:
+      (row 0, col 2k)   : ATC transcription text           → subplot (1,1)
+      (row 0, col 2k+1) : past lat/lon trajectory           → subplot (1,2)
+      (row 1, col 2k)   : empty                             → subplot (2,1)
+      (row 1, col 2k+1) : past (grey) + voice-predicted     → subplot (2,2)
+    """
+    import textwrap
+
+    indices  = _select_indices([path_b], n_samples, mode=mode, rng=rng)
+    n_actual = len(indices)
+    LON, LAT = 0, 1
+
+    fig, axes = plt.subplots(
+        2, 2 * n_actual,
+        figsize=_figsize(5.2 * n_actual, 8.0),
+    )
+    if n_actual == 1:
+        axes = axes.reshape(2, 2)
+
+    for col_i, s_idx in enumerate(indices):
+        ax_text  = axes[0, 2 * col_i]
+        ax_past  = axes[0, 2 * col_i + 1]
+        ax_empty = axes[1, 2 * col_i]
+        ax_pred  = axes[1, 2 * col_i + 1]
+
+        # (1,1) — ATC transcription
+        ax_text.axis("off")
+        if path_b.transcriptions is not None:
+            transcript = str(path_b.transcriptions[s_idx])
+        else:
+            transcript = f"sample #{s_idx}"
+        wrapped = textwrap.fill(transcript, width=32)
+        ax_text.text(
+            0.5, 0.5, f'"{wrapped}"',
+            ha="center", va="center", fontsize=9, style="italic",
+            transform=ax_text.transAxes,
+            wrap=True,
+            bbox=dict(boxstyle="round,pad=0.5", facecolor="#fffde7",
+                      edgecolor="#bdb76b", linewidth=1.2, alpha=0.9),
+        )
+        ax_text.set_title("ATC phrase", fontsize=9, pad=4)
+
+        # (1,2) — past trajectory (lat/lon)
+        if path_b.past_raw is not None:
+            past = path_b.past_raw[s_idx]   # (N_CONTEXT, F)
+            ax_past.plot(past[:, LON], past[:, LAT], "o-",
+                         color="dimgray", linewidth=1.8, markersize=4)
+            ax_past.scatter([past[-1, LON]], [past[-1, LAT]],
+                            color="dimgray", s=60, zorder=5)
+        ax_past.set_xlabel("lon [°]", fontsize=8)
+        ax_past.set_ylabel("lat [°]", fontsize=8)
+        ax_past.set_title("Past trajectory", fontsize=9, pad=4)
+        ax_past.tick_params(labelsize=7)
+        ax_past.ticklabel_format(useOffset=False)
+        ax_past.grid(True, alpha=0.3)
+
+        # (2,1) — empty
+        ax_empty.axis("off")
+
+        # (2,2) — past (grey) + voice-predicted future
+        pred_raw = _reconstruct_raw(
+            path_b.pred_deltas[[s_idx]], path_b.last_z[[s_idx]], feature_mean, feature_std
+        )[0]   # (H, F)
+
+        if path_b.past_raw is not None:
+            past = path_b.past_raw[s_idx]
+            anchor_lon = float(past[-1, LON])
+            anchor_lat = float(past[-1, LAT])
+            ax_pred.plot(past[:, LON], past[:, LAT], "o-",
+                         color="dimgray", linewidth=1.8, markersize=4,
+                         label="past context", zorder=4)
+        else:
+            anchor_lon = float(path_b.last_raw[s_idx, LON])
+            anchor_lat = float(path_b.last_raw[s_idx, LAT])
+
+        pred_lon = np.concatenate([[anchor_lon], pred_raw[:, LON]])
+        pred_lat = np.concatenate([[anchor_lat], pred_raw[:, LAT]])
+        ax_pred.plot(pred_lon, pred_lat, "s--",
+                     color=path_b.color, linewidth=2.2, markersize=5,
+                     label="voice prediction", zorder=6)
+        ax_pred.scatter([anchor_lon], [anchor_lat],
+                        color="black", s=50, zorder=7, marker="|")
+
+        ax_pred.set_xlabel("lon [°]", fontsize=8)
+        ax_pred.set_ylabel("lat [°]", fontsize=8)
+        ax_pred.set_title("Voice → predicted trajectory", fontsize=9, pad=4)
+        ax_pred.legend(fontsize=7, loc="best")
+        ax_pred.tick_params(labelsize=7)
+        ax_pred.ticklabel_format(useOffset=False)
+        ax_pred.grid(True, alpha=0.3)
+
+    mode_label = {"best": "best (lowest MAE)", "worst": "worst (highest MAE)", "random": "random"}
+    fig.suptitle(
+        f"Voice-to-Trajectory showcase  —  {n_actual} {mode_label.get(mode, mode)} samples",
+        fontsize=13, y=1.01,
+    )
+    return _save(fig, out)
+
+
+# ===========================================================================
 # TRAINING PLOTS (called from training.py)
 # ===========================================================================
 
@@ -1026,5 +1140,17 @@ def make_all_eval_plots(
     print("  [16/17] CSV export ...")
     saved.append(save_metrics_csv(paths, out_dir / "16_metrics_summary.csv"))
 
-    print("  [17/17] Done.")
+    # Voice showcase — generated for every path that carries transcriptions
+    voice_paths = [p for p in paths if p.transcriptions is not None]
+    for vp in voice_paths:
+        label_slug = vp.label.replace(" ", "_").replace(":", "").replace("/", "_")
+        print(f"  [17/17] Voice showcase ({vp.label}) ...")
+        saved.append(plot_voice_showcase(
+            vp, feature_mean, feature_std,
+            out_dir / f"17_voice_showcase_{label_slug}.png",
+            n_samples=min(n_samples, 4),
+            mode="best",
+        ))
+
+    print("  Done.")
     return saved

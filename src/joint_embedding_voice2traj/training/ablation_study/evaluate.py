@@ -30,6 +30,12 @@ from joint_embedding_voice2traj.training.ablation_study import config_ablation a
 from joint_embedding_voice2traj.training.ablation_study.data_loading import load_all_pairs
 from joint_embedding_voice2traj.training.ablation_study.training_arch1 import ForwardRealNVP
 
+# Consistent font sizes for paper / presentation use
+_TFS  = 16   # title
+_LFS  = 14   # axis labels
+_LGFS = 12   # legend
+_TKS  = 12   # tick labels
+
 
 # ---------------------------------------------------------------------------
 # Model loading
@@ -49,16 +55,8 @@ def load_arch0(device: torch.device) -> tuple[FFNN, DirectionalRealNVP]:
     if not cfg.BASELINE_BIJECTIVE_CKPT.exists():
         raise FileNotFoundError(f"Baseline bijective checkpoint missing: {cfg.BASELINE_BIJECTIVE_CKPT}")
 
-    # FFNN traj projector
-    traj_proj = FFNN(
-        input_dim=cfg.TRAJ_DIM,
-        output_dim=cfg.JOINT_DIM,
-        hidden_dims=[4096],   # must match the trained checkpoint
-        dropout=0.2,
-    ).to(device)
     cont_ckpt = torch.load(cfg.BASELINE_CONTRASTIVE_CKPT, map_location=device, weights_only=False)
-    traj_proj.load_state_dict(cont_ckpt["traj_proj"])
-    traj_proj.eval()
+    traj_proj = _ffnn_from_state_dict(cont_ckpt["traj_proj"], device)
 
     # Voice RealNVP (joint → voice)
     bij_ckpt = torch.load(cfg.BASELINE_BIJECTIVE_CKPT, map_location=device, weights_only=False)
@@ -426,6 +424,175 @@ def save_csv_summary(
 
 
 # ---------------------------------------------------------------------------
+# Raw per-dimension variance analysis (no PCA)
+# ---------------------------------------------------------------------------
+
+def _ffnn_from_state_dict(state_dict: dict, device: torch.device) -> FFNN:
+    """Instantiate an FFNN from its state_dict by inferring dims from weight shapes.
+
+    Handles both 'net.*' and 'layers.*' prefixes, and auto-detects whether a
+    Dropout layer is present (second Linear at index 3 vs 2).
+    """
+    prefix = "net" if any(k.startswith("net.") for k in state_dict) else "layers"
+    first_w = state_dict[f"{prefix}.0.weight"]
+    weight_keys = sorted(
+        (k for k in state_dict if k.startswith(prefix) and k.endswith(".weight")),
+        key=lambda k: int(k.split(".")[1]),
+    )
+    last_w = state_dict[weight_keys[-1]]
+    last_idx = int(weight_keys[-1].split(".")[1])
+    # If second Linear is at index 3, a Dropout sits at index 2 → dropout > 0
+    has_dropout = last_idx >= 3
+    model = FFNN(
+        input_dim=int(first_w.shape[1]),
+        output_dim=int(last_w.shape[0]),
+        hidden_dims=[int(first_w.shape[0])],
+        dropout=0.1 if has_dropout else 0.0,
+    ).to(device)
+    model.load_state_dict(state_dict)
+    model.eval()
+    return model
+
+
+def _load_both_ffnn_projectors(device: torch.device) -> tuple[FFNN, FFNN]:
+    """Load voice + traj FFNN projectors from the baseline contrastive checkpoint."""
+    if not cfg.BASELINE_CONTRASTIVE_CKPT.exists():
+        raise FileNotFoundError(f"Missing: {cfg.BASELINE_CONTRASTIVE_CKPT}")
+    ckpt = torch.load(cfg.BASELINE_CONTRASTIVE_CKPT, map_location=device, weights_only=False)
+    voice_proj = _ffnn_from_state_dict(ckpt["voice_proj"], device)
+    traj_proj  = _ffnn_from_state_dict(ckpt["traj_proj"],  device)
+    return voice_proj, traj_proj
+
+
+@torch.no_grad()
+def _project_ffnn(emb_np: np.ndarray, model: FFNN, device: torch.device,
+                  batch_size: int = 512) -> np.ndarray:
+    t, out = torch.from_numpy(emb_np), []
+    for i in range(0, len(t), batch_size):
+        out.append(model(t[i:i + batch_size].to(device)).cpu().numpy())
+    return np.concatenate(out, axis=0)
+
+
+@torch.no_grad()
+def _project_emb_to_joint(emb_np: np.ndarray, nvp, device: torch.device,
+                           batch_size: int = 512) -> np.ndarray:
+    t, out = torch.from_numpy(emb_np), []
+    for i in range(0, len(t), batch_size):
+        out.append(nvp.emb_to_joint(t[i:i + batch_size].to(device)).cpu().numpy())
+    return np.concatenate(out, axis=0)
+
+
+@torch.no_grad()
+def _project_joint_to_emb(joint_np: np.ndarray, nvp, device: torch.device,
+                           batch_size: int = 512) -> np.ndarray:
+    t, out = torch.from_numpy(joint_np), []
+    for i in range(0, len(t), batch_size):
+        out.append(nvp.joint_to_emb(t[i:i + batch_size].to(device)).cpu().numpy())
+    return np.concatenate(out, axis=0)
+
+
+def _dim_variance_sorted(X: np.ndarray) -> np.ndarray:
+    """Per-dimension variance, sorted descending."""
+    return np.sort(X.var(axis=0))[::-1].copy()
+
+
+def plot_raw_dim_variance_subplots(
+    voice_all: np.ndarray,
+    traj_all:  np.ndarray,
+    device:    torch.device,
+    out:       Path,
+) -> None:
+    """
+    3×1 subplots — per-dimension variance (raw, no PCA), sorted max→min.
+
+    Subplot 1 — Arch 0 (FFNN + RealNVP): voice and traj projected to joint space (1024D)
+    Subplot 2 — Arch 1 (RealNVP contrastive): voice and traj projected to joint space (1024D)
+    Subplot 3 — Arch 2 (Direct RealNVP): voice→traj embedding (1792D) / traj→voice (1280D)
+
+    Same color per architecture; solid = voice origin, dashed = traj origin.
+    """
+    COLORS = {0: "#e63946", 1: "#457b9d", 2: "#2a9d8f"}
+    TITLES = [
+        "Arch 0 — FFNN + RealNVP (baseline): joint space (1024D)",
+        "Arch 1 — RealNVP contrastive: joint space (1024D)",
+        "Arch 2 — Direct RealNVP: traj emb (voice→traj, 1792D) / voice emb (traj→voice, 1280D)",
+    ]
+
+    fig, axes = plt.subplots(3, 1, figsize=(14, 15), constrained_layout=True)
+
+    # ---- Arch 0 ----
+    ax = axes[0]
+    try:
+        voice_proj, traj_proj = _load_both_ffnn_projectors(device)
+        v_var = _dim_variance_sorted(_project_ffnn(voice_all, voice_proj, device))
+        t_var = _dim_variance_sorted(_project_ffnn(traj_all,  traj_proj,  device))
+        ax.plot(np.arange(1, len(v_var) + 1), v_var,
+                color=COLORS[0], lw=2, ls="-",  label="Voice → joint (FFNN)")
+        ax.plot(np.arange(1, len(t_var) + 1), t_var,
+                color=COLORS[0], lw=2, ls="--", label="Traj → joint (FFNN)")
+    except FileNotFoundError as e:
+        ax.text(0.5, 0.5, f"Not available:\n{e}", transform=ax.transAxes,
+                ha="center", va="center", fontsize=10)
+    ax.set_title(TITLES[0], fontsize=_TFS)
+    ax.set_xlabel("Dimension rank (sorted by decreasing variance)", fontsize=_LFS)
+    ax.set_ylabel("Variance [-]", fontsize=_LFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.legend(fontsize=_LGFS)
+    ax.grid(True, alpha=0.3)
+
+    # ---- Arch 1 ----
+    ax = axes[1]
+    try:
+        traj_nvp, voice_nvp = load_arch1(device)
+        v_var = _dim_variance_sorted(_project_emb_to_joint(voice_all, voice_nvp, device))
+        t_var = _dim_variance_sorted(_project_emb_to_joint(traj_all,  traj_nvp,  device))
+        ax.plot(np.arange(1, len(v_var) + 1), v_var,
+                color=COLORS[1], lw=2, ls="-",  label="Voice → joint (RealNVP)")
+        ax.plot(np.arange(1, len(t_var) + 1), t_var,
+                color=COLORS[1], lw=2, ls="--", label="Traj → joint (RealNVP)")
+    except FileNotFoundError as e:
+        ax.text(0.5, 0.5, f"Not available:\n{e}", transform=ax.transAxes,
+                ha="center", va="center", fontsize=10)
+    ax.set_title(TITLES[1], fontsize=_TFS)
+    ax.set_xlabel("Dimension rank (sorted by decreasing variance)", fontsize=_LFS)
+    ax.set_ylabel("Variance [-]", fontsize=_LFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.legend(fontsize=_LGFS)
+    ax.grid(True, alpha=0.3)
+
+    # ---- Arch 2 ----
+    ax = axes[2]
+    try:
+        nvp = load_arch2(device)
+        # voice → traj space (emb=voice, joint=traj in DirectionalRealNVP for arch2)
+        vt_var = _dim_variance_sorted(_project_emb_to_joint(voice_all, nvp, device))
+        # traj → voice space
+        tv_var = _dim_variance_sorted(_project_joint_to_emb(traj_all,  nvp, device))
+        ax.plot(np.arange(1, len(vt_var) + 1), vt_var,
+                color=COLORS[2], lw=2, ls="-",  label="Voice → traj embedding (1792D)")
+        ax.plot(np.arange(1, len(tv_var) + 1), tv_var,
+                color=COLORS[2], lw=2, ls="--", label="Traj → voice embedding (1280D)")
+    except FileNotFoundError as e:
+        ax.text(0.5, 0.5, f"Not available:\n{e}", transform=ax.transAxes,
+                ha="center", va="center", fontsize=10)
+    ax.set_title(TITLES[2], fontsize=_TFS)
+    ax.set_xlabel("Dimension rank (sorted by decreasing variance)", fontsize=_LFS)
+    ax.set_ylabel("Variance [-]", fontsize=_LFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.legend(fontsize=_LGFS)
+    ax.grid(True, alpha=0.3)
+
+    fig.suptitle(
+        "Per-dimension variance (raw, no PCA) — sorted by decreasing variance",
+        fontsize=_TFS,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  Saved: {out}")
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -492,6 +659,10 @@ def evaluate() -> None:
     print(f"\nGenerating outputs in {out_dir} ...")
     plot_cumulative_variance(cumvars, out_dir / "cumulative_variance.png")
     plot_per_dim_variance(cumvars, out_dir / "per_dim_variance.png")
+    plot_raw_dim_variance_subplots(
+        voice_all, traj_all, device,
+        out_dir / "raw_dim_variance.png",
+    )
     generate_latex_table(cumvars, eff_ranks, out_dir / "variance_table.tex")
     save_csv_summary(cumvars, eff_ranks, out_dir / "evaluation_summary.csv")
 

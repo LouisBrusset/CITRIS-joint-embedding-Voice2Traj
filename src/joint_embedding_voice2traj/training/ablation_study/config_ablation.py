@@ -28,7 +28,7 @@ VOICE_MODEL: str = "whisper"
 # ---------------------------------------------------------------------------
 VOICE_DIM:  int = 1280           # Whisper large-v3
 TRAJ_DIM:   int = 14 * 128      # MAE encoder output flattened
-JOINT_DIM:  int = 2048
+JOINT_DIM:  int = 1024
 
 # ---------------------------------------------------------------------------
 # Baseline checkpoint paths (arch 0 — already trained)
@@ -51,20 +51,33 @@ ARCH2_RESULTS_DIR: Path = RESULTS_DIR / "arch2_single_realnvp"
 EVAL_RESULTS_DIR: Path = RESULTS_DIR / "comparison"
 
 # ---------------------------------------------------------------------------
-# RealNVP architecture (same as bijective baseline for fair comparison)
+# RealNVP architecture
+#
+# Arch 1 (two RealNVPs replacing the FFNN projectors):
+#   hidden_dims=[256, 256], 8 blocks → ~4.5 M (voice, model_dim=1280)
+#                                     and ~6.1 M (traj,  model_dim=1792)
+#
+# Arch 2 (single global RealNVP, traj(1792) ↔ voice(1280)):
+#   One network replaces two, so it must hold ≈ 4.5+6.1=10.6 M params.
+#   Flows benefit from depth: same hidden_dims=[256,256] but 14 blocks → ~10.6 M.
 # ---------------------------------------------------------------------------
 N_BLOCKS:     int       = 8
-HIDDEN_DIMS:  list[int] = [256, 256]
+HIDDEN_DIMS:  list[int] = [256, 256]  # arch 1 — voice & traj NVP
 USE_ACTNORM:  bool      = True
 USE_TANH:     bool      = True
 SCALE_FACTOR: float     = 1.0
 SHIFT_FACTOR: float     = 0.0
 
+# Arch 2 — single global RealNVP (deeper rather than wider to suit normalizing flows:
+# 14 blocks × same [256,256] conditioners ≈ 10.6 M ≈ sum of the two arch-1 NVPs)
+ARCH2_N_BLOCKS:    int       = 14
+ARCH2_HIDDEN_DIMS: list[int] = [256, 256]
+
 # ---------------------------------------------------------------------------
 # Training — Arch 1 (RealNVP contrastive, InfoNCE)
 # ---------------------------------------------------------------------------
-ARCH1_EPOCHS:    int   = 300
-ARCH1_BATCH_SIZE: int  = 512
+ARCH1_EPOCHS:    int   = 500
+ARCH1_BATCH_SIZE: int  = 2048
 ARCH1_LR:        float = 1e-4
 ARCH1_WEIGHT_DECAY: float = 1e-4
 ARCH1_GRAD_CLIP: float = 1.0
@@ -78,8 +91,8 @@ ARCH1_ES_PATIENCE: int   = 20
 # ---------------------------------------------------------------------------
 # Training — Arch 2 (single RealNVP, reconstruction)
 # ---------------------------------------------------------------------------
-ARCH2_EPOCHS:    int   = 200
-ARCH2_BATCH_SIZE: int  = 256
+ARCH2_EPOCHS:    int   = 500
+ARCH2_BATCH_SIZE: int  = 4096
 ARCH2_LR:        float = 1e-4
 ARCH2_WEIGHT_DECAY: float = 1e-4
 ARCH2_GRAD_CLIP: float = 1.0

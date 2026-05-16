@@ -36,10 +36,19 @@
     stringstyle=\color{orange!80!black},
 }
 
+% Helper: include figure if file exists, else show a placeholder box
+\newcommand{\maybeinclude}[2]{%
+  \IfFileExists{#1}{%
+    \includegraphics[#2]{#1}%
+  }{%
+    \fbox{\parbox{0.8\linewidth}{\centering\textit{[Figure available after training]}\\[0.3em]\texttt{\small #1}}}%
+  }%
+}
+
 \title{\textbf{Bijective Voice--Trajectory Learning via RealNVP}\\[0.5em]
 \large Architecture, synthetic data and training results}
 \author{CITRIS Joint Embedding Voice2Traj}
-\date{April 2026}
+\date{May 2026}
 
 \begin{document}
 
@@ -51,11 +60,11 @@
 \section{Introduction and motivation}
 % ============================================================
 
-The contrastive learning phase (see report \texttt{contrastive/}) produces two FFNN projectors that project the embeddings of each modality into a common joint space of dimension 2048. This space is \emph{aligned}: the representations of a voice and its corresponding trajectory are close in cosine distance.
+The contrastive learning phase (see report \texttt{contrastive/}) produces two FFNN projectors that project the embeddings of each modality into a common joint space of dimension \textbf{1024}. This space is \emph{aligned}: the representations of a voice and its corresponding trajectory are close in cosine distance.
 
 However, contrastive learning only learns one direction: \textbf{embedding $\rightarrow$ joint space}. There is no natural inverse path allowing to start from a point in the joint space and retrieve an embedding in the target modality space.
 
-\textbf{Goal of the bijective phase:} train two \emph{normalizing flows} (RealNVP) --- one for voice, one for trajectory --- that learn the \textbf{bijective} correspondence between each modality space and the joint space. This enables in particular:
+\textbf{Goal of the bijective phase:} train two \emph{normalizing flows} (RealNVP)~\cite{realnvp} --- one for voice, one for trajectory --- that learn the \textbf{bijective} correspondence between each modality space and the joint space. This enables in particular:
 
 \begin{itemize}
   \item \textbf{Voice $\rightarrow$ Joint $\rightarrow$ Traj}: from a voice recording, produce a coherent trajectory embedding.
@@ -71,7 +80,7 @@ Bijectivity guarantees that each point in the joint space corresponds to exactly
 
 \subsection{Normalizing flows principle}
 
-A normalizing flow is a bijective transformation $f : \mathcal{X} \rightarrow \mathcal{Z}$ parameterized by a neural network, such that both $f$ and $f^{-1}$ are efficiently computable. RealNVP (\textit{Real-valued Non-Volume Preserving}) relies on \emph{affine coupling layers}:
+A normalizing flow is a bijective transformation $f : \mathcal{X} \rightarrow \mathcal{Z}$ parameterized by a neural network, such that both $f$ and $f^{-1}$ are efficiently computable. RealNVP~\cite{realnvp} relies on \emph{affine coupling layers}:
 
 \begin{align}
   \mathbf{y}_{1:d} &= \mathbf{x}_{1:d} \\
@@ -87,7 +96,7 @@ By alternating complementary masks over several blocks, all dimensions are progr
 
 \subsection{\texttt{DirectionalRealNVP} architecture}
 
-Our implementation (\texttt{DirectionalRealNVP}) adds explicit handling of spaces with different dimensions. Both flows always operate at the maximum dimension $D_{\max} = \texttt{JOINT\_DIM} = 2048$: the smaller-dimension space is \emph{zero-padded} up to $D_{\max}$.
+Our implementation (\texttt{DirectionalRealNVP}) adds explicit handling of spaces with different dimensions. Both flows always operate at the maximum dimension $D_{\max} = \texttt{JOINT\_DIM} = 1024$: the smaller-dimension space is \emph{zero-padded} up to $D_{\max}$.
 
 \begin{center}
 \begin{tikzpicture}[
@@ -99,20 +108,20 @@ Our implementation (\texttt{DirectionalRealNVP}) adds explicit handling of space
 
 % Voice RealNVP
 \node[box] (ve) at (0, 0) {Voice emb\\1280D};
-\node[joint] (vj) at (5, 0) {Joint space\\2048D};
-\node[box, fill=purple!15] (nvpv) at (2.5, 0) {\texttt{voice\_realnvp}\\RealNVP @ 2048D};
+\node[joint] (vj) at (5, 0) {Joint space\\1024D};
+\node[box, fill=purple!15] (nvpv) at (2.5, 0) {\texttt{voice\_realnvp}\\RealNVP @ 1280D};
 
-\draw[arr] (ve) -- (nvpv) node[midway,above,font=\scriptsize] {zero-pad};
+\draw[arr] (ve) -- (nvpv) node[midway,above,font=\scriptsize] {};
 \draw[arr] (nvpv) -- (vj) node[midway,above,font=\scriptsize] {forward};
 \draw[inv] (vj) -- (nvpv) node[midway,below,font=\scriptsize] {inverse};
 \draw[inv] (nvpv) -- (ve) node[midway,below,font=\scriptsize] {truncate};
 
 % Traj RealNVP
 \node[box] (te) at (0, -2.5) {Traj emb\\1792D};
-\node[joint] (tj) at (5, -2.5) {Joint space\\2048D};
-\node[box, fill=green!15] (nvpt) at (2.5, -2.5) {\texttt{traj\_realnvp}\\RealNVP @ 2048D};
+\node[joint] (tj) at (5, -2.5) {Joint space\\1024D};
+\node[box, fill=green!15] (nvpt) at (2.5, -2.5) {\texttt{traj\_realnvp}\\RealNVP @ 1792D};
 
-\draw[arr] (te) -- (nvpt) node[midway,above,font=\scriptsize] {zero-pad};
+\draw[arr] (te) -- (nvpt) node[midway,above,font=\scriptsize] {};
 \draw[arr] (nvpt) -- (tj) node[midway,above,font=\scriptsize] {forward};
 \draw[inv] (tj) -- (nvpt) node[midway,below,font=\scriptsize] {inverse};
 \draw[inv] (nvpt) -- (te) node[midway,below,font=\scriptsize] {truncate};
@@ -133,12 +142,12 @@ Parameter & Value \\
 \texttt{HIDDEN\_DIMS} & [256, 256] \\
 \texttt{USE\_ACTNORM} & True \\
 \texttt{USE\_TANH} & True \\
-Working dimension & 2048 (= \texttt{JOINT\_DIM}) \\
+Working dimension & 1792D (voice: max(1280, 1024); traj: max(1792, 1024)) \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\paragraph{Zero-padding direction choice.} Padding is applied on the \emph{output} side (small-dimension space), not the input side. Thus the conditioners $s$ and $t$ always receive a fully informative input vector (1280D or 1792D), preventing uninformative zeros from polluting activations.
+\paragraph{Zero-padding direction choice.} The flow always operates at $D_{\max} = \max(d_{\text{emb}}, d_{\text{joint}})$. Padding is applied on the \emph{output} side, so the conditioners $s$ and $t$ always receive a fully informative input vector, preventing uninformative zeros from polluting activations.
 
 % ============================================================
 \section{Training data and synthetic generation}
@@ -146,16 +155,18 @@ Working dimension & 2048 (= \texttt{JOINT\_DIM}) \\
 
 \subsection{Real data problem}
 
-Real paired data (voice, trajectory) are limited in number. Moreover, the contrastive FFNN only covers the region of the embedding space actually observed in recordings. For the RealNVPs to learn a \emph{global} rather than local bijection, the embedding space coverage must be densified.
+Real paired data (voice, trajectory) are limited in number ($\approx 52\,000$ pairs). Moreover, the contrastive FFNN only covers the region of the embedding space actually observed in recordings. For the RealNVPs to learn a \emph{global} rather than local bijection, the embedding space coverage must be densified.
 
 \subsection{Generation pipeline}
 
 \begin{enumerate}
-  \item \textbf{Loading real pairs}: voice embeddings (1280D, Whisper mean-pooled) and trajectory (1792D = 14 × 128, MAE encoder flattened), paired by \texttt{sample\_index}.
-  \item \textbf{Uniform generation}: $N_{\text{uniform}} = 20\,000$ points drawn uniformly from the per-dimension \emph{bounding box} of real embeddings.
-  \item \textbf{Gaussian noise}: $N_{\text{noise}} = 20\,000$ points obtained by adding Gaussian noise centered around random real samples, with $\sigma_d = 0.5 \times \text{std}_d$.
+  \item \textbf{Loading real pairs}: voice embeddings (1280D, Whisper mean-pooled) and trajectory (1792D = 14\,×\,128, MAE encoder flattened), paired by \texttt{sample\_index}.
+  \item \textbf{Uniform generation}: $N_{\text{uniform}} = 50\,000$ points drawn uniformly from the per-dimension \emph{bounding box} of real embeddings.
+  \item \textbf{Gaussian noise}: $N_{\text{noise}} = 50\,000$ points obtained by adding Gaussian noise centered around random real samples, with $\sigma_d = 0.5 \times \text{std}_d$.
   \item \textbf{FFNN projection}: each synthetic embedding passes through the frozen contrastive FFNN projectors to obtain its target in the joint space.
 \end{enumerate}
+
+The synthetic count has been doubled from the original design (20\,000 per type) to $50\,000$ per type, giving a total of \textbf{100\,000 synthetic samples} per modality. This wider coverage is critical for the bijection to generalize beyond the training manifold.
 
 \begin{center}
 \begin{tabular}{lrr}
@@ -163,10 +174,10 @@ Real paired data (voice, trajectory) are limited in number. Moreover, the contra
 Source & Voice & Trajectory \\
 \midrule
 Real (paired) & $N_{\text{real}}$ & $N_{\text{real}}$ \\
-Synthetic uniform & 20\,000 & 20\,000 \\
-Synthetic noisy & 20\,000 & 20\,000 \\
+Synthetic uniform & 50\,000 & 50\,000 \\
+Synthetic noisy & 50\,000 & 50\,000 \\
 \midrule
-\textbf{Total} & $N_{\text{real}} + 40\,000$ & $N_{\text{real}} + 40\,000$ \\
+\textbf{Total} & $N_{\text{real}} + 100\,000$ & $N_{\text{real}} + 100\,000$ \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -196,13 +207,15 @@ where $f_m$ is the RealNVP of modality $m$, $\mathbf{e}_m$ the input embedding a
 \]
 This loss ensures that the inverse is also correctly learned --- an essential property for cross-modal inference.
 
-\subsubsection{Cross-modal loss ($\mathcal{L}_{\text{cross}}$)}
+\subsubsection{Cross-modal loss ($\mathcal{L}_{\text{cross}}$): cosine distance}
 
 Computed only on the $N_{\text{real}}$ real paired samples:
 \[
-  \mathcal{L}_{\text{cross}} = \text{MSE}\!\left(f_{\text{voice}}(\mathbf{e}_{\text{voice}}),\; f_{\text{traj}}(\mathbf{e}_{\text{traj}})\right)
+  \mathcal{L}_{\text{cross}} = 1 - \frac{1}{N}\sum_{i=1}^N \cos\!\left(f_{\text{voice}}(\mathbf{e}_{\text{voice},i}),\; f_{\text{traj}}(\mathbf{e}_{\text{traj},i})\right)
 \]
-This term forces both RealNVPs to place representations of the same scene at the same point in the joint space, making cross-modal translation \textbf{voice $\rightarrow$ joint $\rightarrow$ traj} coherent.
+
+\paragraph{Why cosine distance instead of MSE?}
+In a high-dimensional joint space (1024D), Euclidean distances become increasingly uninformative due to the curse of dimensionality: in high dimensions, all pairwise distances tend to be nearly equal, so minimising MSE between joint representations does not effectively push the two modalities toward the same direction. Cosine distance, by contrast, measures the \emph{angular} discrepancy between vectors and remains meaningful regardless of their norms. Forcing $\cos(\mathbf{v}_{\text{joint}},\, \mathbf{t}_{\text{joint}}) \to 1$ ensures that both RealNVPs map the same scene to the \emph{same region of the hypersphere}, which is the geometry that the contrastive FFNN already uses (L2-normalized embeddings).
 
 \subsection{Total loss}
 
@@ -229,14 +242,12 @@ $\lambda_{\text{cross}}$ & 0.1 \\
 \begin{itemize}
   \item \textbf{Forward}: learns the bijection in the embedding $\rightarrow$ joint direction, supervised by the FFNN.
   \item \textbf{Backward}: learns the bijection in the joint $\rightarrow$ embedding direction, necessary for decoding from the joint space.
-  \item \textbf{Cross-modal}: aligns the representations of both modalities in the joint space on real pairs. Without this term, both RealNVPs may converge to disjoint regions of the joint space, making translation incoherent.
+  \item \textbf{Cross-modal}: aligns both RealNVPs angularly on real paired samples. Without this term, both flows may converge to disjoint regions of the hypersphere, making cross-modal translation incoherent.
 \end{itemize}
 
 % ============================================================
-\section{Training}
+\section{Training configuration}
 % ============================================================
-
-\subsection{Configuration}
 
 \begin{center}
 \begin{tabular}{ll}
@@ -246,7 +257,7 @@ Parameter & Value \\
 Optimizer & AdamW \\
 Initial learning rate & $10^{-4}$ \\
 Weight decay & $10^{-4}$ \\
-Batch size & 256 \\
+Batch size & 1024 \\
 Gradient clipping & 1.0 \\
 \midrule
 Early stopping patience & 20 epochs \\
@@ -260,112 +271,132 @@ Val fraction & 10\% \\
 \end{tabular}
 \end{center}
 
-\subsection{Loss progression}
-
-The table below summarizes the total loss (train and validation) progression over the first 21 available epochs:
-
-\begin{center}
-\begin{tabular}{rrrr}
-\toprule
-Epoch & Train total & Val total & LR \\
-\midrule
-1  & 0.3298 & 0.2420 & $10^{-4}$ \\
-2  & 0.2319 & 0.2233 & $10^{-4}$ \\
-5  & 0.1912 & 0.1886 & $10^{-4}$ \\
-10 & 0.1695 & 0.1701 & $10^{-4}$ \\
-15 & 0.1583 & 0.1607 & $10^{-4}$ \\
-20 & 0.1510 & 0.1549 & $10^{-4}$ \\
-21 & 0.1495 & 0.1541 & $10^{-4}$ \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-The loss decreases steadily; train and validation remain very close (gap $< 0.005$ at epoch 21), indicating no overfitting thanks to synthetic data. The model has not yet converged at epoch 21 --- training continues.
-
-\subsection{Loss term decomposition}
-
-\begin{center}
-\begin{tabular}{lrrrr}
-\toprule
-Term & Train ep.1 & Train ep.10 & Train ep.21 & Val ep.21 \\
-\midrule
-Voice total & 0.0425 & 0.00467 & 0.00381 & 0.00382 \\
-\quad fwd & 0.0822 & 0.00737 & 0.00592 & 0.00595 \\
-\quad bwd & 0.00275 & 0.00197 & 0.00170 & 0.00168 \\
-Traj total & 0.2868 & 0.1648 & 0.1456 & 0.1503 \\
-\quad fwd & 0.5413 & 0.3047 & 0.2670 & 0.2764 \\
-\quad bwd & 0.0323 & 0.0249 & 0.0242 & 0.0242 \\
-Cross-modal & 0.00498 & 0.000248 & 0.000529 & 0.000493 \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-Several important observations emerge from this decomposition:
-
-\paragraph{Voice converges much faster than Traj.} By epoch 10, the total voice loss is 35$\times$ smaller than the total traj loss (0.0047 vs 0.165). This phenomenon is explained by the effective dimensionality difference:
-
-\begin{itemize}
-  \item The voice embedding (1280D, Whisper) primarily encodes the \emph{semantic content} of speech --- a relatively compact semantic space.
-  \item The trajectory embedding (1792D = 14 × 128) encodes a high-dimensional temporal sequence of representations, with complex correlations between timesteps and spatial features.
-  \item The 256 zero-padding for trajectory (1792D → 2048D) introduces a structural discontinuity that the RealNVP must learn to ignore.
-\end{itemize}
-
-\paragraph{Backward loss is systematically lower than forward.} This indicates that the joint $\rightarrow$ embedding direction (backward) is learned more easily, probably because the contrastive FFNN is itself smooth and regular in this direction.
-
-\paragraph{Cross-modal loss converges very quickly.} It drops from 0.005 to 0.00025 in 10 epochs. This regularization term is well-constrained by the real paired samples.
-
 % ============================================================
-\section{Loss curves}
+\section{Training results}
 % ============================================================
+
+\subsection{Loss curves}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{../../results/bijective_training/progress/loss_curves_epoch_0010.png}
-  \caption{Loss curves at epoch 10. The decomposition by term (voice fwd, voice bwd, traj fwd, traj bwd, cross-modal) reveals that trajectory dominates the total loss.}
-  \label{fig:loss10}
+  \maybeinclude{../../results/bijective_training/loss_curves_final.png}{width=\textwidth}
+  \caption{Total and per-component bijective loss (train and validation).
+  Left: total, voice, and trajectory reconstruction losses.
+  Right: cross-modal cosine distance on real paired samples.}
+  \label{fig:losscurves}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{../../results/bijective_training/progress/loss_curves_epoch_0020.png}
-  \caption{Loss curves at epoch 20. Convergence continues steadily. Train and val remain very close.}
-  \label{fig:loss20}
+  \maybeinclude{../../results/bijective_training/loss_directions.png}{width=\textwidth}
+  \caption{Forward (embedding $\rightarrow$ joint) vs backward (joint $\rightarrow$ embedding) reconstruction loss per modality and per split.}
+  \label{fig:lossdirections}
+\end{figure}
+
+\subsection{Joint alignment}
+
+\begin{figure}[H]
+  \centering
+  \maybeinclude{../../results/bijective_training/joint_alignment.png}{width=\textwidth}
+  \caption{Left: distribution of cosine similarities between voice and trajectory projections in the joint space (paired real samples).
+  A mean close to 1 indicates successful cross-modal alignment.
+  Right: L2 norm distributions of joint embeddings from each RealNVP; similar norms indicate that both flows map to the same region of the joint space.}
+  \label{fig:jointalign}
+\end{figure}
+
+\subsection{PCA reconstruction scatter}
+
+\begin{figure}[H]
+  \centering
+  \maybeinclude{../../results/bijective_training/reconstruction_scatter.png}{width=\textwidth}
+  \caption{PCA-2D comparison of true joint embeddings (from the frozen FFNN) vs RealNVP-predicted joint embeddings.
+  Overlap between the two point clouds indicates that the flow faithfully reproduces the FFNN mapping.}
+  \label{fig:scatter}
+\end{figure}
+
+\subsection{Learning rate}
+
+\begin{figure}[H]
+  \centering
+  \maybeinclude{../../results/bijective_training/learning_rate.png}{width=0.7\textwidth}
+  \caption{Learning rate schedule (log scale). Each step corresponds to a
+  \textsc{ReduceLROnPlateau} trigger (patience 7, factor 0.5).}
+  \label{fig:lr}
 \end{figure}
 
 % ============================================================
-\section{Analysis: why is voice reconstruction better?}
+\section{Analysis of training dynamics}
 % ============================================================
 
-The superiority of voice reconstruction over trajectory is explained by several structural factors:
+\subsection{Loss decomposition: voice vs.\ trajectory}
 
-\subsection{Intrinsic dimensionality}
+A systematic observation in the loss curves (Fig.~\ref{fig:losscurves}, left) is that
+the voice reconstruction loss decreases substantially faster than the trajectory loss.
+This is expected from three structural factors.
 
-The Whisper embedding (1280D) is a dense semantic space where each dimension carries compact linguistic information. Effective variance is concentrated along a small number of principal directions.
+\paragraph{Intrinsic dimensionality.}
+The Whisper embedding (1280D) is a dense semantic space: each dimension carries compact
+linguistic information, and the effective variance is concentrated along a small number
+of principal directions.
+The trajectory embedding (1792D = 14\,×\,128) is the flatten of 14 independent temporal
+representations from a Masked Autoencoder; it encodes a high-dimensional time series with
+complex correlations between timesteps and spatial features.
+The RealNVP for trajectory must learn a far more entangled bijection.
 
-The trajectory embedding (1792D) is the \emph{flatten} of 14 independent 128D temporal representations. The temporal structure generates complex correlations that the RealNVP must learn to model simultaneously.
-
-\subsection{Asymmetric padding}
-
+\paragraph{Asymmetric padding.}
 \begin{center}
 \begin{tabular}{lcccc}
 \toprule
 Modality & Embedding dim & Joint dim & Padding & Padding ratio \\
 \midrule
-Voice & 1280D & 2048D & 768D & 37.5\% \\
-Trajectory & 1792D & 2048D & 256D & 12.5\% \\
+Voice & 1280 & 1024 & 256 & 20.0\% \\
+Trajectory & 1792 & 1024 & 768 & 42.9\% \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Paradoxically, voice has a \emph{larger} padding (37.5\%) but converges \emph{better}. This confirms that the limiting factor for trajectory is its intrinsic complexity, not the padding.
+The trajectory flow operates at 1792D with 768 zero-padded dimensions corresponding to
+the joint-space coordinates that have no counterpart in the embedding.
+The conditioners must learn to ignore a large fraction of their output.
+Voice, with only 256 padded dimensions at a working size of 1280D, faces a smaller
+padding burden.
 
-\subsection{Regularity of the FFNN target}
+\paragraph{Regularity of the FFNN target.}
+The RealNVP is supervised by the output of the frozen contrastive FFNN.
+Whisper produces normalized embeddings concentrated near a unit sphere, so the voice
+FFNN maps a regular distribution.
+The MAE encoder produces temporal embeddings with high inter-sequence variability,
+making the trajectory FFNN target more heterogeneous and harder to reproduce exactly.
 
-The RealNVP target is the output of the contrastive FFNN. This FFNN operates on very different distributions:
-\begin{itemize}
-  \item Whisper produces normalized embeddings concentrated around a sphere --- the voice FFNN operates on a regular distribution.
-  \item The MAE encoder produces temporal embeddings with high inter-sequence variability --- the trajectory FFNN maps a more heterogeneous space.
-\end{itemize}
+\subsection{Forward vs backward loss (Fig.~\ref{fig:lossdirections})}
+
+For both modalities, the backward loss (joint $\rightarrow$ embedding) is consistently
+lower than the forward loss (embedding $\rightarrow$ joint).
+This asymmetry arises because the FFNN projector itself --- which acts as the ground
+truth for the forward pass --- applies a non-trivial nonlinear compression.
+The backward pass, which inverts the same flow, operates on the output of a smooth
+L2-normalized joint space, which is more regular and thus easier to invert accurately.
+
+\subsection{Cross-modal alignment (Fig.~\ref{fig:jointalign})}
+
+The left panel of Fig.~\ref{fig:jointalign} shows the cosine similarity distribution
+between voice and trajectory projections for real paired samples.
+A distribution concentrated near $+1$ would indicate perfect angular alignment.
+The cross-modal loss drives this distribution toward 1 throughout training.
+
+The right panel shows the L2 norm distributions. If both RealNVPs assign similar norms
+to their joint projections, the representations live on a common scale, which is
+important for downstream cosine-similarity retrieval.
+
+\subsection{PCA scatter (Fig.~\ref{fig:scatter})}
+
+The PCA scatter plot provides a qualitative check of reconstruction fidelity.
+Tight overlap between the true joint cloud (FFNN output) and the predicted cloud
+(RealNVP output) indicates that the flow faithfully maps each embedding to its target
+region in the joint space.
+Spread or offset between the two clouds would suggest that the flow has converged to a
+shifted or scaled version of the target distribution --- acceptable for cosine
+similarity tasks but suboptimal for precise coordinate-level retrieval.
 
 % ============================================================
 \section{Cross-modal inference}
@@ -380,27 +411,16 @@ Once trained, both RealNVPs enable cross-modal translation:
 \]
 
 \begin{enumerate}
-  \item The voice embedding $\mathbf{e}_{\text{voice}} \in \mathbb{R}^{1280}$ is zero-padded to 2048D.
-  \item The \texttt{voice\_realnvp} (forward) projects it into the joint space $\mathbf{j} \in \mathbb{R}^{2048}$.
+  \item The voice embedding $\mathbf{e}_{\text{voice}} \in \mathbb{R}^{1280}$ enters the \texttt{voice\_realnvp} (forward) and is projected into the joint space $\mathbf{j} \in \mathbb{R}^{1024}$.
   \item The \texttt{traj\_realnvp} (inverse) decodes $\mathbf{j}$ into $\mathbf{e}_{\text{traj}} \in \mathbb{R}^{1792}$.
-  \item The predicted trajectory embedding can be used directly or passed to the MAE decoder.
+  \item The predicted trajectory embedding can be used directly or passed to the MAE decoder to obtain a full trajectory.
 \end{enumerate}
 
-\subsection{Expected quality}
-
-Translation quality depends on the quality of cross-modal alignment in the joint space. At epoch 21, the cross-modal loss is 0.00053, indicating that both RealNVPs place paired samples at the same point. However, the trajectory reconstruction error (forward loss 0.267) remains relatively high, implying that trajectory decoding precision is the limiting factor of the full chain.
-
-% ============================================================
-\section{Perspectives}
-% ============================================================
-
-\begin{itemize}
-  \item \textbf{Continue training}: the model is still converging at epoch 21. The planned 200 epochs are far from reached.
-  \item \textbf{Increase the number of blocks}: moving from 8 to 12 coupling blocks could improve flow expressiveness, particularly for trajectory.
-  \item \textbf{Quantitative evaluation}: once training is complete, measure translation quality voice $\rightarrow$ traj in terms of MSE in the joint space and correlation with ground truth trajectories.
-  \item \textbf{UMAP visualization}: project voice, traj, and their joint space images to 2D to visually verify cross-modal alignment.
-  \item \textbf{Full chain}: evaluate next-step prediction using latents produced by the path voice $\rightarrow$ joint $\rightarrow$ recon\_head (Path B in the \texttt{next\_step\_prediction/} report).
-\end{itemize}
+Translation quality depends on two sequential factors: the quality of cross-modal
+alignment in the joint space (captured by $\mathcal{L}_{\text{cross}}$) and the
+accuracy of the trajectory reconstruction (captured by $\mathcal{L}^{\text{traj}}_{\text{fwd}}$).
+The trajectory forward loss being the dominant term in the total loss, it is the
+primary bottleneck for end-to-end translation precision.
 
 % ============================================================
 \section{Summary}
@@ -411,14 +431,26 @@ Translation quality depends on the quality of cross-modal alignment in the joint
 \toprule
 \textbf{Component} & \textbf{Description} \\
 \midrule
-Architecture & 2 × RealNVP (8 blocks, hidden [256,256]), operating at 2048D \\
-Data & Real + 40\,000 synthetic per modality (uniform + Gaussian noise) \\
+Architecture & 2\,×\,RealNVP (8 blocks, hidden [256,256]) \\
+Joint dim & 1024 (halved from original 2048 to match contrastive redesign) \\
+Data & Real + 100\,000 synthetic per modality (50K uniform + 50K Gaussian noise) \\
 Supervision & Frozen contrastive FFNN as joint space oracle \\
+Cross-modal loss & Cosine distance (replaces MSE for high-dim alignment) \\
 Loss & $\lambda_{\text{fwd}}\mathcal{L}_{\text{fwd}} + \lambda_{\text{bwd}}\mathcal{L}_{\text{bwd}} + \lambda_{\text{cross}}\mathcal{L}_{\text{cross}}$ \\
-Status & 21 epochs / 200, total loss 0.1495 (train) / 0.1541 (val) \\
-Main observation & Voice converges 35$\times$ faster than trajectory (intrinsic complexity) \\
+Main observation & Voice converges faster (semantic compactness vs. temporal complexity of traj) \\
 \bottomrule
 \end{tabular}
 \end{center}
+
+\begin{thebibliography}{9}
+\bibitem{realnvp}
+L.\ Dinh, J.\ Sohl-Dickstein, S.\ Bengio, ``Density estimation using Real-valued Non-Volume Preserving (Real NVP) transformations,'' \textit{ICLR 2017}.
+
+\bibitem{clip}
+A.\ Radford et al., ``Learning Transferable Visual Models From Natural Language Supervision,'' \textit{ICML 2021}.
+
+\bibitem{wang2020alignment}
+T.\ Wang and P.\ Isola, ``Understanding Contrastive Representation Learning through Alignment and Uniformity on the Hypersphere,'' \textit{ICML 2020}.
+\end{thebibliography}
 
 \end{document}

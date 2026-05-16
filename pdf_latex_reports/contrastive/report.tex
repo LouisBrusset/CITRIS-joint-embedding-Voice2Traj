@@ -36,10 +36,19 @@
     stringstyle=\color{orange!80!black},
 }
 
+% Helper: include figure if file exists, else show a placeholder box
+\newcommand{\maybeinclude}[2]{%
+  \IfFileExists{#1}{%
+    \includegraphics[#2]{#1}%
+  }{%
+    \fbox{\parbox{0.8\linewidth}{\centering\textit{[Figure available after training]}\\[0.3em]\texttt{\small #1}}}%
+  }%
+}
+
 \title{\textbf{Joint Voice--Trajectory Contrastive Learning}\\[0.5em]
 \large Architecture, training and results}
 \author{CITRIS Joint Embedding Voice2Traj}
-\date{April 2026}
+\date{May 2026}
 
 \begin{document}
 
@@ -51,9 +60,9 @@
 \section{Introduction}
 % ============================================================
 
-This report describes the contrastive learning used to align the latent representations of \textbf{ATC radio communications} (voice) and \textbf{ADS-B aircraft trajectories} in a common joint space. The goal is to learn a function that brings the embeddings of a synchronized pair (same flight, same time window) closer together while pushing apart uncorrelated pairs.
+This report describes the contrastive learning used to align the latent representations of \textbf{ATC radio communications} (voice) and \textbf{ADS-B aircraft trajectories} in a common joint embedding space. The goal is to learn a function that brings the embeddings of a synchronised pair (same flight, same time window) closer together while pushing apart uncorrelated pairs.
 
-The approach is inspired by CLIP \cite{clip}: two projectors (feed-forward neural networks) map each modality to a joint space of dimension 2048, and a symmetric InfoNCE loss measures the quality of the alignment.
+The approach is inspired by CLIP~\cite{clip}: two feed-forward projectors map each modality to a joint space of dimension \textbf{1024}, and a symmetric InfoNCE loss measures the quality of the alignment.
 
 % ============================================================
 \section{Input data}
@@ -69,7 +78,7 @@ The inputs to the contrastive model are the embeddings extracted during the infe
 \textbf{Modality} & \textbf{Source encoder} & \textbf{Dimension} & \textbf{Format} \\
 \midrule
 Voice       & Whisper large-v3 (mean-pooled) & 1280  & H5 per tower \\
-Trajectory  & MAE Transformer (14 $\times$ 128, flattened) & 1792 & .npy per tower \\
+Trajectory  & MAE Transformer ($14 \times 128$, flattened) & 1792 & \texttt{.npy} per tower \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -88,6 +97,7 @@ Training split (90\%)    & 47\,056 \\
 Validation split (10\%)  & 5\,229 \\
 Batch size               & 512 \\
 Number of towers         & 8 \\
+Raw data points          & $\approx 4\,000\,000$ \quad ($50\,000$ samples $\times$ 14 timesteps $\times$ 6 features) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -96,30 +106,57 @@ Number of towers         & 8 \\
 \section{Architecture}
 % ============================================================
 
+\subsection{Motivation: controlling overfitting through projector size}
+
+A preliminary challenge in this task is the mismatch between \textit{model capacity} and \textit{dataset size}. The original projectors had approximately \textbf{13.6M} (voice) and \textbf{15.7M} (trajectory) parameters---far too many relative to the 47\,056 training pairs.
+
+To address this, the projector size was reduced so that the number of active parameters is commensurate with the amount of available data. With $\approx4\,000\,000$ raw data points and a dataset of $\sim50\,000$ aligned pairs, a target of $\approx4$--$6$M parameters per projector was set.
+
+\paragraph{Parameter count (quick estimate).}
+A single-hidden-layer FFNN with input $d_{\text{in}}$, hidden $d_h$, output $d_{\text{out}}$ has:
+\[
+  N_\theta = d_{\text{in}} \cdot d_h + d_h + d_h \cdot d_{\text{out}} + d_{\text{out}}
+           = d_h \,(d_{\text{in}} + d_{\text{out}}) + d_h + d_{\text{out}}
+\]
+
+\noindent\textit{Original architecture} ($d_h=4096$, $d_{\text{out}}=2048$):
+\begin{align*}
+  \text{Voice:} &\quad 4096\times(1280+2048) = \mathbf{13.6\,\text{M}} \\
+  \text{Traj:}  &\quad 4096\times(1792+2048) = \mathbf{15.7\,\text{M}}
+\end{align*}
+
+\noindent\textit{Revised architecture} ($d_h=2048$, $d_{\text{out}}=1024$):
+\begin{align*}
+  \text{Voice:} &\quad 2048\times(1280+1024) \approx \mathbf{4.7\,\text{M}} \\
+  \text{Traj:}  &\quad 2048\times(1792+1024) \approx \mathbf{5.8\,\text{M}}
+\end{align*}
+
+With Dropout $p=0.3$, approximately $70\%$ of parameters are active at each forward pass, giving an effective capacity of $\approx3.3$M and $\approx4.1$M respectively---consistent with the dataset scale. The joint dimension is halved from 2048 to \textbf{1024}, which also reduces the downstream bijective model size proportionally.
+
 \subsection{FFNN Projectors}
 
 Both projectors share the same single-hidden-layer FFNN architecture:
 
 \begin{center}
-\begin{tabular}{lccc}
+\begin{tabular}{lcccc}
 \toprule
-\textbf{Projector} & \textbf{Input} & \textbf{Hidden} & \textbf{Output} \\
+\textbf{Projector} & \textbf{Input} & \textbf{Hidden} & \textbf{Output} & \textbf{Total params} \\
 \midrule
-Voice       & 1280 & 4096 & 2048 \\
-Trajectory  & 1792 & 4096 & 2048 \\
+Voice       & 1280 & 2048 & 1024 & $\approx$\,4.7\,M \\
+Trajectory  & 1792 & 2048 & 1024 & $\approx$\,5.8\,M \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Each hidden layer is followed by a \textbf{GELU} activation and \textbf{Dropout} ($p = 0.2$). The output layer is linear (no activation). The number of parameters is approximately 13.6M for the voice projector and 15.7M for the trajectory projector.
+Each hidden layer is followed by a \textbf{GELU} activation and \textbf{Dropout} ($p = 0.3$). The output layer is linear (no activation).
 
 \begin{lstlisting}[language=Python, caption={FFNN projector definition}]
 FFNN(
-    input_dim  = 1280,    # or 1792 for trajectories
-    output_dim = 2048,
-    hidden_dims = [4096],
+    input_dim   = 1280,    # or 1792 for trajectories
+    output_dim  = 1024,
+    hidden_dims = [2048],
     activation  = nn.GELU(),
-    dropout     = 0.2,
+    dropout     = 0.3,
 )
 \end{lstlisting}
 
@@ -133,9 +170,9 @@ FFNN(
 ]
     \node[mybox] (voice_in) {Voice (1280D)};
     \node[mybox, below=2cm of voice_in] (traj_in) {Trajectory (1792D)};
-    \node[mybox, right=2.5cm of voice_in] (vproj) {Voice Proj.\\$1280\!\to\!4096\!\to\!2048$};
-    \node[mybox, right=2.5cm of traj_in]  (tproj) {Traj. Proj.\\$1792\!\to\!4096\!\to\!2048$};
-    \node[jbox, right=2.5cm of vproj, yshift=-1.25cm] (jspace) {Joint space\\L2-normalized (2048D)};
+    \node[mybox, right=2.5cm of voice_in] (vproj) {Voice Proj.\\$1280\!\to\!2048\!\to\!1024$};
+    \node[mybox, right=2.5cm of traj_in]  (tproj) {Traj.\ Proj.\\$1792\!\to\!2048\!\to\!1024$};
+    \node[jbox, right=2.5cm of vproj, yshift=-1.25cm] (jspace) {Joint space\\L2-normalized (1024D)};
     \node[below=0.6cm of jspace] (loss) {\textbf{InfoNCE Loss}};
 
     \draw[myarrow] (voice_in) -- (vproj);
@@ -152,7 +189,7 @@ FFNN(
 
 \subsection{Formulation}
 
-The symmetric InfoNCE loss (CLIP-style) is computed on each batch of $B$ pairs. After L2 normalization of the projected embeddings $\mathbf{v}_i$ and $\mathbf{t}_i$, the cosine similarity matrix is:
+The symmetric InfoNCE loss (CLIP-style) is computed on each batch of $B$ pairs. After L2 normalisation of the projected embeddings $\mathbf{v}_i$ and $\mathbf{t}_i$, the cosine similarity matrix is:
 \[
 S_{ij} = \frac{\mathbf{v}_i^\top \mathbf{t}_j}{\tau}
 \]
@@ -167,15 +204,15 @@ where $\tau$ is the \textbf{learned temperature}. The loss is the average of bot
 
 \subsection{Loss value interpretation}
 
-The theoretical lower bound is $\log(1) = 0$ (pairs perfectly distinguished). The random value is $\log(B) = \log(512) \approx 6.24$. In practice:
+The theoretical lower bound is $\log(1) = 0$ (pairs perfectly distinguished). The random baseline is $\log(B) = \log(512) \approx 6.24$. In practice:
 \begin{itemize}
-    \item \textbf{Epoch 1}: $\approx 6.19$ (close to random, consistent)
-    \item \textbf{Best val}: $1.585$ (epoch 231) --- the model correctly ranks pairs well below random
+    \item \textbf{Epoch 1}: $\approx 6.17$ (close to random, consistent with random initialisation)
+    \item \textbf{Best val} (epoch 360): $1.631$ --- the model correctly ranks pairs far below random
 \end{itemize}
 
 \subsection{Learned temperature}
 
-The temperature $\tau$ is parameterized in log-space ($\tau = \exp(\theta)$, with $\theta$ learned) and constrained to the interval $[0.04, 100]$. A low temperature sharpens the discrimination between pairs.
+The temperature $\tau$ is parametrised in log-space ($\tau = \exp(\theta)$, with $\theta$ learned) and constrained to the interval $[0.04,\,100]$. A low temperature sharpens the discrimination between positives and negatives.
 
 % ============================================================
 \section{Training pipeline}
@@ -192,6 +229,7 @@ Optimizer        & AdamW ($\beta_1=0.9$, $\beta_2=0.999$) \\
 Learning rate    & $10^{-4}$ (initial) \\
 Weight decay     & $10^{-4}$ \\
 Gradient clipping & $\|\nabla\|_2 \leq 1.0$ \\
+Maximum epochs   & 500 \\
 LR scheduler     & ReduceLROnPlateau (factor 0.5, patience 7, min $10^{-6}$) \\
 Early stopping   & patience 15, $\delta_{\min} = 10^{-4}$ \\
 Seed             & 42 \\
@@ -199,21 +237,19 @@ Seed             & 42 \\
 \end{tabular}
 \end{center}
 
-\subsection{Training resumption}
+\subsection{Checkpointing}
 
 Two checkpoints are saved at each epoch in \texttt{checkpoints/contrastive/}:
 \begin{itemize}
-    \item \textbf{\texttt{best.pt}}: model weights at best val\_loss (compact).
-    \item \textbf{\texttt{last.pt}}: full state (weights, optimizer, scheduler, early stopper, history) for exact resumption.
+    \item \textbf{\texttt{best.pt}}: model weights at best validation loss (compact).
+    \item \textbf{\texttt{last.pt}}: full state (weights, optimiser, scheduler, early stopper, history) for exact resumption.
 \end{itemize}
 
-If \texttt{last.pt} exists at startup, training resumes from the next epoch and the log CSV is opened in \textit{append} mode.
-
-\subsection{Tracking metrics}
+\subsection{Tracked metrics}
 
 \begin{description}
-    \item[InfoNCE train/val]: main loss, both directions separately ($\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$).
-    \item[Recall@K]: computed on the full validation set. For each voice clip, the 5\,229 trajectories are ranked by cosine similarity in the joint space. R@K measures the fraction of samples where the true pair falls in the top-K.
+    \item[InfoNCE train/val]: main loss, and each direction separately ($\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$).
+    \item[Recall@K]: computed on the full validation set (5\,229 pairs). R@K measures the fraction of samples where the true pair is ranked in the top-$K$ by cosine similarity.
     \item[Temperature $\tau$]: tracking of the learned value.
     \item[Learning rate]: tracking of automatic reductions.
 \end{description}
@@ -225,86 +261,90 @@ If \texttt{last.pt} exists at startup, training resumes from the next epoch and 
 \toprule
 \textbf{File} & \textbf{Content} \\
 \midrule
-\texttt{loss\_curves\_final.png}  & Train/val loss over all epochs \\
-\texttt{loss\_directions.png}     & $\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$ separately \\
-\texttt{temperature.png}          & Evolution of $\tau$ \\
-\texttt{recall\_at\_k.png}        & R@1, R@5, R@10 on validation \\
-\texttt{cosine\_similarity.png}   & Positives vs negatives distribution \\
-\texttt{learning\_rate.png}       & LR schedule \\
-\texttt{progress/epoch\_XXXX/}    & Intermediate plots every 10 epochs \\
+\texttt{loss\_curves\_final.png}    & Train/val InfoNCE loss \\
+\texttt{loss\_and\_lr\_final.png}   & Combined: train/val loss (top) + LR schedule (bottom) \\
+\texttt{loss\_directions.png}       & $\mathcal{L}_{v\to t}$ and $\mathcal{L}_{t\to v}$ separately \\
+\texttt{temperature.png}            & Evolution of $\tau$ \\
+\texttt{recall\_at\_k.png}          & R@1, R@5, R@10 on validation \\
+\texttt{cosine\_similarity.png}     & Positives vs negatives cosine distribution \\
+\texttt{learning\_rate.png}         & LR schedule \\
+\texttt{loss\_evolution.gif}        & Animated loss/LR snapshots across all epochs \\
+\texttt{progress/epoch\_XXXX/}      & Snapshot plots every 10 epochs \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 % ============================================================
-\section{Training progress}
+\section{Training results}
 % ============================================================
 
-\subsection{Phase 1: Epochs 1--100}
-
-Initial training ran for 100 epochs with parameters $\tau_{\min}=0.01$ and dropout~$=0.1$. The evolution is visible in the following figures:
+\subsection{Loss curves}
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/progress/epoch_0100/loss_curves.png}
-    \caption{Loss curve at epoch 100 (end of Phase 1). Train~$\approx 0.56$, Val~$\approx 1.87$.}
-\end{figure}
-
-\noindent\textbf{Analysis:} A large train/val gap (0.56 vs 1.87) indicates \textbf{overfitting}. Two identified causes:
-\begin{itemize}
-    \item The temperature $\tau$ had fallen to 0.032, below the recommended threshold of 0.07, making the model too ``confident'' on training batch negatives.
-    \item Dropout of 0.1 was insufficient to regularize projectors with 14--16M parameters.
-\end{itemize}
-
-\subsection{Phase 2: Epochs 101--246 (resumption with corrections)}
-
-Three corrections were applied before resuming from \texttt{last.pt}:
-
-\begin{enumerate}
-    \item Temperature floor raised from $\tau_{\min}=0.01$ to $\tau_{\min}=\mathbf{0.04}$
-    \item Dropout increased from $0.1$ to $\mathbf{0.2}$
-    \item Epoch budget extended to 300
-\end{enumerate}
-
-Training stopped by \textit{early stopping} at epoch \textbf{246} (best model at epoch 231, patience=15).
-
-\begin{figure}[H]
-    \centering
-    \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/loss_curves_final.png}
-    \caption{Loss curve over the full training (Phase 1 + Phase 2). Best val is reached at epoch 231.}
+    \maybeinclude{../../results/contrastive_training/loss_curves_final.png}{width=0.85\textwidth}
+    \caption{InfoNCE loss (train and validation) over 500 epochs. Training stops early if no improvement is observed for 15 consecutive epochs.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=\textwidth]{../../results/contrastive_training/loss_directions.png}
-    \caption{Loss by direction: voice$\to$trajectory and trajectory$\to$voice. Both directions converge symmetrically.}
+    \maybeinclude{../../results/contrastive_training/loss_and_lr_final.png}{width=0.85\textwidth}
+    \caption{Combined view: InfoNCE loss (top) and learning rate schedule (bottom) sharing the same epoch axis.}
 \end{figure}
 
-% ============================================================
-\section{Quantitative results}
-% ============================================================
+\begin{figure}[H]
+    \centering
+    \maybeinclude{../../results/contrastive_training/loss_directions.png}{width=\textwidth}
+    \caption{Loss by direction: voice$\to$trajectory and trajectory$\to$voice. Both directions should converge symmetrically.}
+\end{figure}
 
-\subsection{Best model (epoch 231)}
+\subsection{Recall@K}
+
+\begin{figure}[H]
+    \centering
+    \maybeinclude{../../results/contrastive_training/recall_at_k.png}{width=0.85\textwidth}
+    \caption{Evolution of R@1, R@5, R@10 on the validation set across training.}
+\end{figure}
+
+\subsection{Cosine similarity distribution}
+
+\begin{figure}[H]
+    \centering
+    \maybeinclude{../../results/contrastive_training/cosine_similarity.png}{width=0.78\textwidth}
+    \caption{Distribution of cosine similarities in the joint space for positive pairs (same flight) vs.\ negative pairs (random). A clear separation confirms that the projectors successfully align both modalities.}
+\end{figure}
+
+\subsection{Learning rate}
+
+\begin{figure}[H]
+    \centering
+    \maybeinclude{../../results/contrastive_training/learning_rate.png}{width=0.7\textwidth}
+    \caption{Learning rate schedule. Each visible step corresponds to a
+    \textsc{ReduceLROnPlateau} trigger (patience 7, factor 0.5), until the
+    minimum $10^{-6}$ is reached.}
+\end{figure}
+
+\subsection{Quantitative results}
 
 \begin{center}
 \begin{tabular}{lc}
 \toprule
-\textbf{Metric} & \textbf{Value} \\
+\textbf{Metric} & \textbf{Value (best checkpoint)} \\
 \midrule
-Val loss InfoNCE      & 1.585 \\
-Train loss InfoNCE    & 0.450 \\
-R@1 (validation)      & \textbf{24.0\%} \\
-R@5 (validation)      & \textbf{61.0\%} \\
-R@10 (validation)     & \textbf{73.4\%} \\
+Best epoch            & 360 / 375 (early stopping, patience 15) \\
+Val loss InfoNCE      & 1.631 \\
+Train loss InfoNCE    & 0.529 \\
+R@1 (validation)      & \textbf{23.5\%} \\
+R@5 (validation)      & \textbf{59.7\%} \\
+R@10 (validation)     & \textbf{72.6\%} \\
 Temperature $\tau$    & 0.04 (floor reached) \\
-Final learning rate   & $1.56 \times 10^{-6}$ \\
+Final learning rate   & $10^{-6}$ (minimum reached) \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{Comparison with the random baseline}
-
-Without training, a voice query ranks the 5\,229 validation trajectories in random order. Expected metrics at random are:
+\paragraph{Random baseline.}
+Without training, a voice query ranks the 5\,229 validation trajectories at random:
 \[
 R@1_{\text{random}} \approx \frac{1}{5229} \approx 0.02\%
 \qquad
@@ -313,99 +353,159 @@ R@5_{\text{random}} \approx 0.10\%
 R@10_{\text{random}} \approx 0.19\%
 \]
 
-The learned model outperforms the baseline by a factor of $\approx \mathbf{1200\times}$ in R@1.
+% ============================================================
+\section{Analysis of training dynamics}
+% ============================================================
 
-\subsection{Recall@K during training}
+\subsection{Loss evolution}
+
+The combined loss/LR curve (Fig.~3) reveals two distinct training phases.
+During the first $\approx50$ epochs, the validation loss drops steeply from
+$\approx6.17$ (random-baseline regime, $\log B = \log 512 \approx 6.24$) to
+$\approx2.5$, indicating that the projectors quickly learn the coarse structure
+of the cross-modal alignment.
+From epoch 50 onwards, refinement is slower and punctuated by discrete LR
+reductions: each time \textsc{ReduceLROnPlateau} halves the learning rate
+(patience 7, factor 0.5), a short loss-step follows before the curve flattens
+again.
+Training stops at epoch 375 (patience 15 with no improvement), with the best
+checkpoint at epoch 360 ($\mathcal{L}_{\text{val}} = 1.631$).
+
+The persistent gap between train loss (0.529) and validation loss (1.631) is
+a sign of \emph{mild overfitting}: the model generalises far better than
+chance---more than $1200\times$ above the random R@1 baseline---but has not
+yet reached a regime where train and val curves overlap, which would require
+either more data or stronger regularisation.
+
+\subsection{Temperature dynamics and local neighbourhood discrimination}
+\label{sec:temperature}
+
+The user's intuition is essentially correct.
+Temperature $\tau$ controls \textbf{how the InfoNCE loss weights the
+neighbourhood of each sample in the joint embedding space}.
+More precisely, after L2 normalisation, the similarity matrix entry
+$S_{ij} = \mathbf{v}_i^\top \mathbf{t}_j / \tau$ is fed to a softmax.
+Dividing by a small $\tau$ \emph{amplifies} differences between similarities,
+making the softmax distribution nearly one-hot and concentrating the gradient
+signal on the few negatives that are \emph{closest} (most similar) to the
+anchor in the joint space~\cite{simclr,wang2021understanding}.
+
+Concretely:
+\begin{itemize}
+    \item \textbf{Low $\tau$ (e.g.\ 0.04)}: only hard negatives---those
+    in the immediate neighbourhood of the positive pair---contribute
+    meaningfully to the loss.
+    The model is forced to resolve fine-grained ambiguities at the local level,
+    maximising embedding \emph{uniformity}~\cite{wang2020alignment}.
+    \item \textbf{High $\tau$ (e.g.\ 0.3)}: all negatives contribute roughly
+    equally; the gradient is diffuse and the model optimises for coarse
+    global separation rather than local discrimination.
+\end{itemize}
+
+Figure~\ref{fig:temperature} shows that $\tau$ rapidly falls from its initial
+value of $0.07$ and hits the hard lower bound of $\mathbf{0.04}$ after only a
+few epochs, where it saturates for the remainder of training.
+This behaviour has two implications.
+First, the model quickly identifies that maximally sharp discrimination is
+beneficial for this data, consistent with the large batch size (512) which
+provides many hard negatives per update~\cite{simclr}.
+Second, the floor at $\tau = 0.04$ is a design choice: allowing $\tau \to 0$
+would make the softmax a hard argmax, annihilating the gradient almost
+everywhere and stalling optimisation~\cite{tempfree2025}.
+The CLIP paper~\cite{clip} itself clips $\tau$ to a minimum of
+$1/100 = 0.01$; our choice of $0.04$ is slightly more conservative and
+consistent with the standard SimCLR initialisation.
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.85\textwidth]{../../results/contrastive_training/recall_at_k.png}
-    \caption{Evolution of R@1, R@5, R@10 on the validation set. Progress is steady, with convergence after epoch 200.}
+    \maybeinclude{../../results/contrastive_training/temperature.png}{width=0.7\textwidth}
+    \caption{Evolution of the learned temperature $\tau$ during training.
+    The rapid descent to the floor (0.04) indicates that the model quickly
+    favours hard-negative discrimination.}
+    \label{fig:temperature}
 \end{figure}
 
-\subsection{Cosine similarity distribution}
+\subsection{Joint embedding space quality}
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.78\textwidth]{../../results/contrastive_training/cosine_similarity.png}
-    \caption{Distribution of cosine similarities in the joint space for positive pairs (voice and trajectory from the same flight) and negative pairs (random pairs). The separation between positives and negatives confirms that the joint space is discriminative.}
+    \maybeinclude{../../results/contrastive_training/cosine_similarity.png}{width=0.72\textwidth}
+    \caption{Distribution of cosine similarities in the 1024-D joint space at
+    the best checkpoint.
+    Positive pairs (same flight, same time window) cluster near $+1$, while
+    random negative pairs distribute around $0$.
+    The clear separation confirms successful cross-modal alignment.}
+    \label{fig:cosine}
 \end{figure}
 
-\noindent The figure shows that positive pairs have a significantly higher similarity than negative pairs, confirming that both projectors correctly align the two modalities.
+After training, the positive-pair similarities cluster near $\cos\theta \approx 1$
+while negative-pair similarities concentrate around $0$ (Fig.~\ref{fig:cosine}).
+The quality of this separation is directly linked to the low temperature discussed
+above: with $\tau = 0.04$, the InfoNCE objective must place the positive pair
+clearly \emph{above all hard negatives} in the local neighbourhood, which pushes
+the embedding geometry toward the ideal where positives live on a different part
+of the hypersphere from their nearest neighbours.
 
-\subsection{Temperature and learning rate}
-
-\begin{figure}[H]
-    \centering
-    \begin{subfigure}[b]{0.48\textwidth}
-        \includegraphics[width=\textwidth]{../../results/contrastive_training/temperature.png}
-        \caption{Evolution of temperature $\tau$}
-    \end{subfigure}
-    \hfill
-    \begin{subfigure}[b]{0.48\textwidth}
-        \includegraphics[width=\textwidth]{../../results/contrastive_training/learning_rate.png}
-        \caption{Learning rate schedule}
-    \end{subfigure}
-    \caption{Dynamics of learned and adjusted hyperparameters during training.}
-\end{figure}
-
-The temperature $\tau$ quickly reached the floor $0.04$ early in Phase 2 and remained there, indicating that the model prefers very sharp discrimination between positives and negatives. The LR was reduced several times by the ReduceLROnPlateau scheduler, reaching $1.56 \times 10^{-6}$ at the end.
+The recall metrics reflect this geometry: R@1\,=\,23.5\% means that for nearly
+one in four voice queries the correct trajectory is the \emph{nearest} neighbour
+in the joint space; R@5\,=\,59.7\% rises to almost three in five when the top-5
+is considered.
+The gap $R@10 - R@1 = 49.1\,\text{pp}$ is large, suggesting that while the
+model places the correct pair in a relatively small region of the joint space,
+pinpointing the exact nearest neighbour remains challenging---a difficulty that
+may reflect inherent ambiguity in short ATC segments corresponding to
+similar flight trajectories.
 
 % ============================================================
 \section{Discussion}
 % ============================================================
 
-\subsection{Analysis of residual overfitting}
+\subsection{Overfitting mitigation strategy}
 
-Even after Phase 2 corrections, a train/val gap persists (0.45 vs 1.59). Several factors explain this gap:
+The primary lever to control overfitting in this setting is the projector size. The ratio of parameters to training samples was reduced from $\approx 14$M / 47k$\approx 300$ params/sample (original) to $\approx 5$M / 47k $\approx 100$ params/sample (revised). Combined with a higher dropout rate ($p = 0.3$ vs $0.2$), this provides stronger regularisation.
 
-\begin{itemize}
-    \item \textbf{Projector size}: 14--16M parameters for 47\,056 training examples is a high ratio.
-    \item \textbf{Temperature at floor}: $\tau = 0.04$ creates a very ``sharp'' loss that favors memorization of training pairs.
-    \item \textbf{Data heterogeneity}: the 8 towers cover very different control types (Ground, Tower, TRACON), which may create a harder validation distribution.
-\end{itemize}
+\subsection{Sweep study}
 
-\subsection{Improvement directions}
+A companion grid search (\texttt{sweep\_training.py}) explores eight projector configurations:
 
-\begin{enumerate}
-    \item \textbf{Reduce projector size}: try \texttt{HIDDEN\_DIM}~$=2048$ or \texttt{JOINT\_DIM}~$=512$.
-    \item \textbf{Data augmentation}: light Gaussian perturbations on voice/trajectory embeddings.
-    \item \textbf{Higher temperature}: raise the floor to 0.07 (original CLIP value) to reduce memorization.
-    \item \textbf{More data}: extension to other airports to increase diversity.
-\end{enumerate}
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Voice encoder} & \textbf{Hidden dim} & \textbf{Joint dim} & \textbf{Approx. params (voice/traj)} \\
+\midrule
+Whisper / Wav2Vec2 & 2048 & 1024 & 4.7\,M / 5.8\,M \\
+Whisper / Wav2Vec2 & 1024 & 1024 & 2.4\,M / 2.9\,M \\
+Whisper / Wav2Vec2 & 1024 & 512  & 1.8\,M / 2.2\,M \\
+Whisper / Wav2Vec2 & 512  & 512  & 0.9\,M / 1.2\,M \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-\subsection{Intermediate progress}
-
-\begin{figure}[H]
-    \centering
-    \begin{subfigure}[b]{0.32\textwidth}
-        \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0050/loss_curves.png}
-        \caption{Epoch 50}
-    \end{subfigure}
-    \hfill
-    \begin{subfigure}[b]{0.32\textwidth}
-        \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0150/loss_curves.png}
-        \caption{Epoch 150}
-    \end{subfigure}
-    \hfill
-    \begin{subfigure}[b]{0.32\textwidth}
-        \includegraphics[width=\textwidth]{../../results/contrastive_training/progress/epoch_0230/loss_curves.png}
-        \caption{Epoch 230}
-    \end{subfigure}
-    \caption{Snapshots of train/val loss at different stages of training.}
-\end{figure}
+This sweep identifies the best trade-off between model capacity and generalisation for both voice encoders.
 
 % ============================================================
 \section{Conclusion}
 % ============================================================
 
-Joint voice--trajectory contrastive learning produces a 2048-dimensional space in which the embeddings of both modalities are aligned. The model achieves a Recall@1 of 24\% on 5\,229 validation pairs, approximately 1200 times better than the random baseline. Residual overfitting is observed but kept under control through dropout (0.2), temperature floor ($\tau_{\min}=0.04$), and early stopping.
+Joint voice--trajectory contrastive learning produces a \textbf{1024-dimensional} joint space in which the embeddings of both modalities are aligned. The revised projectors ($\approx4.7$M and $5.8$M parameters, down from 13.6M and 15.7M) better match the scale of the training dataset ($\approx47$k pairs), reducing overfitting while retaining sufficient capacity to capture cross-modal correlations. Training converged at epoch \textbf{360} (early stopping at 375) with a validation InfoNCE loss of \textbf{1.631}, corresponding to R@1\,=\,23.5\%, R@5\,=\,59.7\%, and R@10\,=\,72.6\% on 5\,229 validation pairs---approximately $\mathbf{1200\times}$ better than the random baseline in R@1.
 
-This joint space forms the basis for downstream tasks: cross-modal retrieval (voice$\to$trajectory), flight phase classification from audio, or trajectory prediction guided by verbal instructions.
+This joint space forms the basis for downstream tasks: cross-modal retrieval (voice$\to$trajectory), bijective mapping via Real\-NVP flows, and ablation studies comparing different projector architectures.
 
 \begin{thebibliography}{9}
 \bibitem{clip}
 A.\ Radford et al., ``Learning Transferable Visual Models From Natural Language Supervision,'' \textit{ICML 2021}.
+
+\bibitem{simclr}
+T.\ Chen et al., ``A Simple Framework for Contrastive Learning of Visual Representations,'' \textit{ICML 2020}.
+
+\bibitem{wang2021understanding}
+T.\ Wang and P.\ Isola, ``Understanding the Behaviour of Contrastive Loss,'' \textit{CVPR 2021}.
+
+\bibitem{wang2020alignment}
+T.\ Wang and P.\ Isola, ``Understanding Contrastive Representation Learning through Alignment and Uniformity on the Hypersphere,'' \textit{ICML 2020}.
+
+\bibitem{tempfree2025}
+Anonymous, ``Temperature-Free Loss Function for Contrastive Learning,'' \textit{arXiv:2501.17683}, 2025.
 \end{thebibliography}
 
 \end{document}

@@ -31,11 +31,11 @@ class BijectiveConfig:
     TRAJ_SEQ_LEN: int = 14
     TRAJ_D_MODEL: int = 128
     TRAJ_DIM:    int = 1792          # 14 × 128
-    JOINT_DIM:   int = 2048          # contrastive joint embedding dim
+    JOINT_DIM:   int = 1024          # contrastive joint embedding dim
 
     # Contrastive projector architecture — must match the saved best.pt
-    CONTRASTIVE_HIDDEN_DIM: int   = 4096
-    CONTRASTIVE_DROPOUT:    float = 0.2
+    CONTRASTIVE_HIDDEN_DIM: int   = 2048
+    CONTRASTIVE_DROPOUT:    float = 0.3
 
     # ------------------------------------------------------------------
     # Synthetic data generation (meshgrid-like coverage of embedding space)
@@ -49,8 +49,8 @@ class BijectiveConfig:
     # The FFNN projects every synthetic input → joint space to produce
     # supervised (embedding, joint_embedding) pairs for the RealNVP.
     # ------------------------------------------------------------------
-    N_SYNTHETIC_UNIFORM: int   = 20_000   # uniform draws in bounding box
-    N_SYNTHETIC_NOISE:   int   = 20_000   # noise-augmented real samples
+    N_SYNTHETIC_UNIFORM: int   = 50_000   # uniform draws in bounding box
+    N_SYNTHETIC_NOISE:   int   = 50_000   # noise-augmented real samples
     NOISE_STD_FACTOR:    float = 0.5      # std = factor × per-dim std of real data
     SYNTH_BATCH_SIZE:    int   = 2048     # FFNN batch size for synthetic inference
 
@@ -65,11 +65,11 @@ class BijectiveConfig:
     # because coupling-layer conditioners then receive a fully informative
     # input vector instead of one cluttered with uninformative zeros.
     #
-    #   voice_realnvp : dim_a=JOINT_DIM(2048) → dim_b=VOICE_DIM(1280)
-    #                   forward_a_to_b : joint → voice  (pad_b = 768)
+    #   voice_realnvp : dim_a=VOICE_DIM(1280) → dim_b=JOINT_DIM(1024)
+    #                   model_dim=1280 (voice is larger), pad_b = 256
     #                   forward_b_to_a : voice → joint  ← used for inference
-    #   traj_realnvp  : dim_a=JOINT_DIM(2048) → dim_b=TRAJ_DIM(1792)
-    #                   forward_a_to_b : joint → traj   (pad_b = 256)
+    #   traj_realnvp  : dim_a=TRAJ_DIM(1792) → dim_b=JOINT_DIM(1024)
+    #                   model_dim=1792 (traj is larger), pad_b = 768
     #                   forward_b_to_a : traj  → joint  ← used for inference
     # ------------------------------------------------------------------
     N_BLOCKS:     int        = 8           # coupling layers (must be even)
@@ -102,7 +102,7 @@ class BijectiveConfig:
     # ------------------------------------------------------------------
     # Optimisation
     # ------------------------------------------------------------------
-    BATCH_SIZE:   int   = 256
+    BATCH_SIZE:   int   = 4096
     EPOCHS:       int   = 200
     LR:           float = 1e-4
     WEIGHT_DECAY: float = 1e-4

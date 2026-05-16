@@ -35,6 +35,7 @@ Figures saved
 """
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -62,13 +63,23 @@ from joint_embedding_voice2traj.training.bijective_learning.config_bijective imp
 )
 from joint_embedding_voice2traj.training.bijective_learning.create_synthetic_data import (
     create_bijective_dataset,
+    load_contrastive_projectors,
+    load_real_pairs,
     print_dataset_stats,
+    project_through_ffnn,
 )
 
 
 # ---------------------------------------------------------------------------
 # Plotting helpers
 # ---------------------------------------------------------------------------
+
+# Consistent font sizes for paper / presentation use
+_TFS  = 16   # title
+_LFS  = 14   # axis labels
+_LGFS = 12   # legend
+_TKS  = 12   # tick labels
+
 
 def _save(fig: plt.Figure, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,17 +100,23 @@ def plot_loss_curves(history: dict, out: Path, suffix: str = "") -> None:
     ax.plot(ep, history["val_voice"],    color="#e63946", lw=1.5, ls="--", label="Val voice recon")
     ax.plot(ep, history["train_traj"],   color="#457b9d", lw=1.5, label="Train traj recon")
     ax.plot(ep, history["val_traj"],     color="#457b9d", lw=1.5, ls="--", label="Val traj recon")
-    ax.set_xlabel("Epoch"); ax.set_ylabel("Loss")
-    ax.set_title("Bijective reconstruction — Train / Val")
-    ax.legend(fontsize=8); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("MSE [-]", fontsize=_LFS)
+    ax.set_title("Bijective reconstruction — Train / Val", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
 
     # Right: cross-modal loss
     ax = axes[1]
     ax.plot(ep, history["train_cross"], color="#2a9d8f", lw=2, label="Train cross-modal")
     ax.plot(ep, history["val_cross"],   color="#2a9d8f", lw=2, ls="--", label="Val cross-modal")
-    ax.set_xlabel("Epoch"); ax.set_ylabel("MSE")
-    ax.set_title("Cross-modal alignment loss (paired samples)")
-    ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("Cosine distance [-]", fontsize=_LFS)
+    ax.set_title("Cross-modal alignment loss (paired samples)", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
 
     fig.tight_layout()
     _save(fig, out / f"loss_curves{suffix}.png")
@@ -123,11 +140,14 @@ def plot_loss_directions(history: dict, out: Path) -> None:
         bwd_key = f"{split}_{modality}_bwd"
         ax.plot(ep, history[fwd_key], color=color, lw=2, label="Forward (joint → emb)")
         ax.plot(ep, history[bwd_key], color=color, lw=2, ls="--", label="Backward (emb → joint)")
-        ax.set_xlabel("Epoch"); ax.set_ylabel("MSE")
-        ax.set_title(f"{modality.capitalize()} — {split}")
-        ax.legend(); ax.grid(True, alpha=0.3)
+        ax.set_xlabel("Epoch", fontsize=_LFS - 1)
+        ax.set_ylabel("MSE [-]", fontsize=_LFS - 1)
+        ax.set_title(f"{modality.capitalize()} — {split}", fontsize=_TFS - 2)
+        ax.legend(fontsize=_LGFS - 1)
+        ax.tick_params(labelsize=_TKS - 1)
+        ax.grid(True, alpha=0.3)
 
-    fig.suptitle("Forward vs Backward reconstruction", fontsize=13, y=1.01)
+    fig.suptitle("Forward vs Backward reconstruction", fontsize=_TFS)
     fig.tight_layout()
     _save(fig, out / "loss_directions.png")
 
@@ -135,11 +155,15 @@ def plot_loss_directions(history: dict, out: Path) -> None:
 def plot_lr(history: dict, out: Path) -> None:
     if not history.get("lr"):
         return
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = plt.subplots(figsize=(9, 2.5))
     ep = range(1, len(history["lr"]) + 1)
     ax.plot(ep, history["lr"], "m-", lw=2)
-    ax.set_xlabel("Epoch"); ax.set_ylabel("Learning rate")
-    ax.set_title("Learning rate schedule"); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("Learning rate [-]", fontsize=_LFS)
+    ax.set_title("Learning rate schedule", fontsize=_TFS)
+    ax.set_yscale("log")
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
     _save(fig, out / "learning_rate.png")
 
 
@@ -182,9 +206,12 @@ def plot_joint_alignment(
     ax.hist(cos_sim, bins=60, color="#2a9d8f", edgecolor="none", alpha=0.8)
     ax.axvline(cos_sim.mean(), color="navy", ls="--", lw=2,
                label=f"mean = {cos_sim.mean():.3f}")
-    ax.set_xlabel("Cosine similarity"); ax.set_ylabel("Count")
-    ax.set_title("Voice vs Traj cosine similarity in joint space (paired real samples)")
-    ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Cosine similarity [-]", fontsize=_LFS)
+    ax.set_ylabel("Count [-]", fontsize=_LFS)
+    ax.set_title("Voice vs Traj cosine similarity in joint space", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
 
     # Norm distribution of joint projections
     ax = axes[1]
@@ -195,9 +222,12 @@ def plot_joint_alignment(
     ).tolist()
     ax.hist(v_norms, bins=bins, alpha=0.6, color="#e63946", label="Voice joint norms")
     ax.hist(t_norms, bins=bins, alpha=0.6, color="#457b9d", label="Traj  joint norms")
-    ax.set_xlabel("L2 norm"); ax.set_ylabel("Count")
-    ax.set_title("Norm of joint embeddings from RealNVP")
-    ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("L2 norm [-]", fontsize=_LFS)
+    ax.set_ylabel("Count [-]", fontsize=_LFS)
+    ax.set_title("Norm of joint embeddings from RealNVP", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
 
     fig.tight_layout()
     _save(fig, out / "joint_alignment.png")
@@ -259,15 +289,18 @@ def plot_reconstruction_scatter(
         color_true = "#e63946" if label == "Voice" else "#457b9d"
         color_pred = "#ff9f9f" if label == "Voice" else "#a8c5e0"
         ax.scatter(true_2d[:, 0], true_2d[:, 1], s=6, alpha=0.5,
-                   c=color_true, label=f"True joint (FFNN)")
+                   c=color_true, label="True joint (FFNN)")
         ax.scatter(pred_2d[:, 0], pred_2d[:, 1], s=6, alpha=0.5,
-                   c=color_pred, label=f"Predicted joint (RealNVP)")
-        ax.set_xlabel("PC-1"); ax.set_ylabel("PC-2")
-        ax.set_title(f"{label} — True vs Predicted joint space (PCA-2D)")
-        ax.legend(markerscale=2); ax.grid(True, alpha=0.3)
+                   c=color_pred, label="Predicted joint (RealNVP)")
+        ax.set_xlabel("PC-1 [-]", fontsize=_LFS)
+        ax.set_ylabel("PC-2 [-]", fontsize=_LFS)
+        ax.set_title(f"{label} — True vs Predicted joint space (PCA-2D)", fontsize=_TFS)
+        ax.legend(markerscale=2, fontsize=_LGFS)
+        ax.tick_params(labelsize=_TKS)
+        ax.grid(True, alpha=0.3)
 
     pct = pca.explained_variance_ratio_.cumsum()[1] * 100
-    fig.suptitle(f"PCA-2D (cumulative variance: {pct:.1f}%)", fontsize=12, y=1.01)
+    fig.suptitle(f"PCA-2D (cumulative variance: {pct:.1f}%)", fontsize=_TFS)
     fig.tight_layout()
     _save(fig, out / "reconstruction_scatter.png")
 
@@ -345,12 +378,12 @@ def train_one_epoch(
         loss_t_fwd = F.mse_loss(t_emb_pred,   t_emb)
         loss_t_bwd = F.mse_loss(t_joint_pred, t_joint)
 
-        # Cross-modal alignment on paired real samples
+        # Cross-modal alignment on paired real samples (cosine distance, avoids curse of dimensionality)
         loss_cross = torch.tensor(0.0, device=device)
         if use_cross and lambda_cross > 0.0:
             vp_in_joint = voice_realnvp.emb_to_joint(vp_emb)
             tp_in_joint = traj_realnvp.emb_to_joint(tp_emb)
-            loss_cross = F.mse_loss(vp_in_joint, tp_in_joint)
+            loss_cross = (1.0 - F.cosine_similarity(vp_in_joint, tp_in_joint, dim=1)).mean()
 
         loss = loss_voice + loss_traj + lambda_cross * loss_cross
 
@@ -413,7 +446,7 @@ def validate_one_epoch(
         if use_cross and lambda_cross > 0.0:
             vp_in_joint = voice_realnvp.emb_to_joint(vp_emb)
             tp_in_joint = traj_realnvp.emb_to_joint(tp_emb)
-            loss_cross = F.mse_loss(vp_in_joint, tp_in_joint)
+            loss_cross = (1.0 - F.cosine_similarity(vp_in_joint, tp_in_joint, dim=1)).mean()
 
         totals["total"]     += (loss_voice + loss_traj + lambda_cross * loss_cross).item()
         totals["voice"]     += loss_voice.item()
@@ -480,16 +513,116 @@ def _load_checkpoint(
 
 
 # ---------------------------------------------------------------------------
+# Figure-only helpers
+# ---------------------------------------------------------------------------
+
+_CSV_KEYS = [
+    "train_total", "val_total",
+    "train_voice", "val_voice",
+    "train_traj",  "val_traj",
+    "train_cross", "val_cross",
+    "train_voice_fwd", "val_voice_fwd",
+    "train_voice_bwd", "val_voice_bwd",
+    "train_traj_fwd",  "val_traj_fwd",
+    "train_traj_bwd",  "val_traj_bwd",
+    "lr",
+]
+
+
+def _read_csv_history(csv_path: Path) -> dict[str, list]:
+    history: dict[str, list] = {k: [] for k in _CSV_KEYS}
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            for k in _CSV_KEYS:
+                history[k].append(float(row[k]))
+    return history
+
+
+def _load_weights_only(
+    path: Path,
+    voice_realnvp: DirectionalRealNVP,
+    traj_realnvp: DirectionalRealNVP,
+    device: torch.device,
+) -> int:
+    """Load model weights only (no optimizer/scheduler). Returns saved epoch."""
+    ckpt = torch.load(path, map_location=device, weights_only=False)
+    voice_realnvp.load_state_dict(ckpt["voice_realnvp"])
+    traj_realnvp.load_state_dict(ckpt["traj_realnvp"])
+    epoch = ckpt.get("epoch", 0)
+    best_val = ckpt.get("best_val", ckpt.get("val_loss", float("nan")))
+    print(f"  Loaded weights from epoch {epoch}  (best val={best_val:.4f})")
+    return epoch
+
+
+# ---------------------------------------------------------------------------
 # Main training loop
 # ---------------------------------------------------------------------------
 
-def train(cfg: type[BijectiveConfig] = BijectiveConfig) -> None:
+def train(cfg: type[BijectiveConfig] = BijectiveConfig, figure_only: bool = False) -> None:
     seed_everything(cfg.SEED)
     device = select_torch_device("cuda")
     cfg.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     cfg.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     progress_dir = cfg.RESULTS_DIR / "progress"
     progress_dir.mkdir(exist_ok=True)
+
+    # ---- Figure-only mode: load weights + CSV history, skip training ---------
+    if figure_only:
+        csv_path  = cfg.RESULTS_DIR / "training_log.csv"
+        last_ckpt = cfg.CHECKPOINT_DIR / "last.pt"
+        best_ckpt = cfg.CHECKPOINT_DIR / "best.pt"
+        ckpt_path = last_ckpt if last_ckpt.exists() else best_ckpt
+        if not ckpt_path.exists():
+            raise FileNotFoundError(
+                f"No checkpoint found in {cfg.CHECKPOINT_DIR} — run training first."
+            )
+        if not csv_path.exists():
+            raise FileNotFoundError(
+                f"No training_log.csv found in {cfg.RESULTS_DIR} — run training first."
+            )
+
+        print(f"figure_only=True — loading weights from {ckpt_path.name} ...")
+        voice_realnvp = DirectionalRealNVP(
+            joint_dim=cfg.JOINT_DIM, emb_dim=cfg.VOICE_DIM,
+            n_blocks=cfg.N_BLOCKS, hidden_dims=cfg.HIDDEN_DIMS,
+            use_actnorm=cfg.USE_ACTNORM, use_tanh=cfg.USE_TANH,
+            scale_factor=cfg.SCALE_FACTOR, shift_factor=cfg.SHIFT_FACTOR,
+        ).to(device)
+        traj_realnvp = DirectionalRealNVP(
+            joint_dim=cfg.JOINT_DIM, emb_dim=cfg.TRAJ_DIM,
+            n_blocks=cfg.N_BLOCKS, hidden_dims=cfg.HIDDEN_DIMS,
+            use_actnorm=cfg.USE_ACTNORM, use_tanh=cfg.USE_TANH,
+            scale_factor=cfg.SCALE_FACTOR, shift_factor=cfg.SHIFT_FACTOR,
+        ).to(device)
+        _load_weights_only(ckpt_path, voice_realnvp, traj_realnvp, device)
+
+        print("Reading training history from CSV ...")
+        history = _read_csv_history(csv_path)
+        print(f"  {len(history['train_total'])} epochs in log.")
+
+        print("Loading real paired embeddings (no synthetic) ...")
+        voice_proj, traj_proj = load_contrastive_projectors(cfg, device)
+        voice_real, traj_real = load_real_pairs(cfg)
+        voice_joints_real = project_through_ffnn(voice_real, voice_proj, device, cfg.SYNTH_BATCH_SIZE)
+        traj_joints_real  = project_through_ffnn(traj_real,  traj_proj,  device, cfg.SYNTH_BATCH_SIZE)
+
+        print("\nSaving figures ...")
+        plot_loss_curves(history, cfg.RESULTS_DIR, suffix="_final")
+        plot_loss_directions(history, cfg.RESULTS_DIR)
+        plot_lr(history, cfg.RESULTS_DIR)
+        plot_joint_alignment(
+            voice_realnvp, traj_realnvp,
+            voice_real, traj_real,
+            cfg.RESULTS_DIR, device, n_samples=cfg.N_VIZ_SAMPLES,
+        )
+        plot_reconstruction_scatter(
+            voice_realnvp, traj_realnvp,
+            voice_real, voice_joints_real,
+            traj_real, traj_joints_real,
+            cfg.RESULTS_DIR, device, n_samples=cfg.N_VIZ_SAMPLES,
+        )
+        print(f"Done. Figures -> {cfg.RESULTS_DIR}")
+        return
 
     # ---- Build dataset -------------------------------------------------------
     print("Building bijective training dataset ...\n")
@@ -738,4 +871,9 @@ def train(cfg: type[BijectiveConfig] = BijectiveConfig) -> None:
 
 
 if __name__ == "__main__":
-    train(BijectiveConfig)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--figure-only", action="store_true",
+                        help="Skip training; regenerate figures from saved checkpoint + CSV.")
+    args = parser.parse_args()
+    train(BijectiveConfig, figure_only=args.figure_only)

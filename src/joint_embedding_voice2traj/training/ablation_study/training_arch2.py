@@ -153,10 +153,10 @@ def _save_best(path: Path, epoch: int, nvp: DirectionalRealNVP, val_loss: float)
         "realnvp":  nvp.state_dict(),
         "val_loss": val_loss,
         "cfg": {
-            "VOICE_DIM": cfg.VOICE_DIM,
-            "TRAJ_DIM":  cfg.TRAJ_DIM,
-            "N_BLOCKS":  cfg.N_BLOCKS,
-            "HIDDEN_DIMS": cfg.HIDDEN_DIMS,
+            "VOICE_DIM":   cfg.VOICE_DIM,
+            "TRAJ_DIM":    cfg.TRAJ_DIM,
+            "N_BLOCKS":    cfg.ARCH2_N_BLOCKS,
+            "HIDDEN_DIMS": cfg.ARCH2_HIDDEN_DIMS,
         },
     }, path)
 
@@ -221,8 +221,8 @@ def train() -> None:
     nvp = DirectionalRealNVP(
         joint_dim=cfg.TRAJ_DIM,
         emb_dim=cfg.VOICE_DIM,
-        n_blocks=cfg.N_BLOCKS,
-        hidden_dims=cfg.HIDDEN_DIMS,
+        n_blocks=cfg.ARCH2_N_BLOCKS,
+        hidden_dims=cfg.ARCH2_HIDDEN_DIMS,
         use_actnorm=cfg.USE_ACTNORM,
         use_tanh=cfg.USE_TANH,
         scale_factor=cfg.SCALE_FACTOR,

@@ -3,7 +3,7 @@ sweep_training.py — Grid search over projector architectures for joint voice-t
 
 Tests 8 configurations (4 whisper + 4 wav2vec2) with layer sizes interpreted as
 (hidden_dim, joint_dim):
-    (4096, 2048), (2048, 2048), (2048, 1024), (1024, 1024)
+    (2048, 1024), (1024, 1024), (1024, 512), (512, 512)
 
 Each projector: input_dim → hidden_dim → joint_dim
 
@@ -51,22 +51,22 @@ from joint_embedding_voice2traj.training.contrastive_learning.training import (
 SWEEP_DIR = Path("results/sweep")
 
 SWEEP_CONFIGS: list[dict] = [
-    {"voice_model": "whisper",  "hidden_dim": 4096, "joint_dim": 2048},
-    {"voice_model": "whisper",  "hidden_dim": 2048, "joint_dim": 2048},
     {"voice_model": "whisper",  "hidden_dim": 2048, "joint_dim": 1024},
     {"voice_model": "whisper",  "hidden_dim": 1024, "joint_dim": 1024},
-    {"voice_model": "wav2vec2", "hidden_dim": 4096, "joint_dim": 2048},
-    {"voice_model": "wav2vec2", "hidden_dim": 2048, "joint_dim": 2048},
+    {"voice_model": "whisper",  "hidden_dim": 1024, "joint_dim": 512},
+    {"voice_model": "whisper",  "hidden_dim": 512,  "joint_dim": 512},
     {"voice_model": "wav2vec2", "hidden_dim": 2048, "joint_dim": 1024},
     {"voice_model": "wav2vec2", "hidden_dim": 1024, "joint_dim": 1024},
+    {"voice_model": "wav2vec2", "hidden_dim": 1024, "joint_dim": 512},
+    {"voice_model": "wav2vec2", "hidden_dim": 512,  "joint_dim": 512},
 ]
 
 # Color per architecture, linestyle per encoder
 _ARCH_COLORS = {
-    (4096, 2048): "#e63946",
-    (2048, 2048): "#457b9d",
-    (2048, 1024): "#2a9d8f",
-    (1024, 1024): "#f4a261",
+    (2048, 1024): "#e63946",
+    (1024, 1024): "#457b9d",
+    (1024, 512):  "#2a9d8f",
+    (512,  512):  "#f4a261",
 }
 _ENCODER_LINESTYLE = {
     "whisper":  "-",
@@ -280,6 +280,13 @@ def train_single_run(
 # Comparison plots
 # ---------------------------------------------------------------------------
 
+# Consistent font sizes for paper / presentation use
+_TFS  = 16   # title
+_LFS  = 14   # axis labels
+_LGFS = 12   # legend
+_TKS  = 12   # tick labels
+
+
 def _plot_loss_comparison(
     all_results: dict,
     key: str,
@@ -296,10 +303,11 @@ def _plot_loss_comparison(
             continue
         ep = range(1, len(series) + 1)
         ax.plot(ep, series, **_line_style(data["params"]))
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel(ylabel)
-    ax.set_title(title)
-    ax.legend(fontsize=9, ncol=2, loc="best")
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel(ylabel, fontsize=_LFS)
+    ax.set_title(title, fontsize=_TFS)
+    ax.legend(fontsize=_LGFS, ncol=2, loc="best")
+    ax.tick_params(labelsize=_TKS)
     ax.grid(True, alpha=0.3)
     _save_fig(fig, out / filename)
 
@@ -308,7 +316,7 @@ def plot_train_loss_comparison(all_results: dict, out: Path) -> None:
     _plot_loss_comparison(
         all_results, "train_loss",
         "Train loss — all 8 configurations",
-        "InfoNCE loss", "train_loss_comparison.png", out,
+        "InfoNCE loss [-]", "train_loss_comparison.png", out,
     )
 
 
@@ -316,7 +324,7 @@ def plot_val_loss_comparison(all_results: dict, out: Path) -> None:
     _plot_loss_comparison(
         all_results, "val_loss",
         "Validation loss — all 8 configurations",
-        "InfoNCE loss", "val_loss_comparison.png", out,
+        "InfoNCE loss [-]", "val_loss_comparison.png", out,
     )
 
 
@@ -328,11 +336,12 @@ def plot_recall_at_1_comparison(all_results: dict, out: Path) -> None:
             continue
         ep = range(1, len(series) + 1)
         ax.plot(ep, series, **_line_style(data["params"]))
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("Recall@1")
-    ax.set_title("Recall@1 (validation) — all 8 configurations")
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("Recall@1 [-]", fontsize=_LFS)
+    ax.set_title("Recall@1 (validation) — all 8 configurations", fontsize=_TFS)
     ax.set_ylim(0, 1)
-    ax.legend(fontsize=9, ncol=2, loc="best")
+    ax.legend(fontsize=_LGFS, ncol=2, loc="best")
+    ax.tick_params(labelsize=_TKS)
     ax.grid(True, alpha=0.3)
     _save_fig(fig, out / "recall_at_1_comparison.png")
 
@@ -353,17 +362,18 @@ def plot_val_directions_subplots(all_results: dict, out: Path) -> None:
         ep = range(1, len(history["val_v2t"]) + 1)
         ax.plot(ep, history["val_v2t"], lw=2, color="#e63946", label="Voice→Traj")
         ax.plot(ep, history["val_t2v"], lw=2, color="#457b9d", label="Traj→Voice")
-        ax.set_title(_run_label(params), fontsize=10)
-        ax.set_xlabel("Epoch", fontsize=9)
-        ax.set_ylabel("Cross-entropy", fontsize=9)
-        ax.legend(fontsize=8)
+        ax.set_title(_run_label(params), fontsize=_TFS - 2)
+        ax.set_xlabel("Epoch", fontsize=_LFS - 1)
+        ax.set_ylabel("Cross-entropy [-]", fontsize=_LFS - 1)
+        ax.legend(fontsize=_LGFS - 1)
+        ax.tick_params(labelsize=_TKS - 1)
         ax.grid(True, alpha=0.3)
 
     # Hide any unused axes
     for idx in range(n, len(axes_flat)):
         axes_flat[idx].set_visible(False)
 
-    fig.suptitle("Validation loss per direction — 8 configurations", fontsize=13)
+    fig.suptitle("Validation loss per direction — 8 configurations", fontsize=_TFS)
     fig.tight_layout()
     _save_fig(fig, out / "val_directions_subplots.png")
 
@@ -439,7 +449,7 @@ def run_sweep(max_epochs: int = 10, parallel: bool = False, n_workers: int = 8) 
 
     Architecture grid:
         voice encoder  : whisper (1280-D) or wav2vec2 (1024-D)
-        (hidden, joint): (4096, 2048) | (2048, 2048) | (2048, 1024) | (1024, 1024)
+        (hidden, joint): (2048, 1024) | (1024, 1024) | (1024, 512) | (512, 512)
 
     Results written to results/sweep/.
 

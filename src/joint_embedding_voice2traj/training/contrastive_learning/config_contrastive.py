@@ -43,9 +43,9 @@ class ContrastiveConfig:
     #   voice  : VOICE_DIM  -> HIDDEN_DIM -> JOINT_DIM
     #   traj   : TRAJ_DIM   -> HIDDEN_DIM -> JOINT_DIM
     # ------------------------------------------------------------------
-    HIDDEN_DIM: int   = 4096
-    JOINT_DIM:  int   = 2048
-    DROPOUT:    float = 0.2
+    HIDDEN_DIM: int   = 2048
+    JOINT_DIM:  int   = 1024
+    DROPOUT:    float = 0.3
 
     # ------------------------------------------------------------------
     # InfoNCE loss
@@ -56,7 +56,7 @@ class ContrastiveConfig:
     # Optimisation
     # ------------------------------------------------------------------
     BATCH_SIZE:    int   = 512
-    EPOCHS:        int   = 300
+    EPOCHS:        int   = 500
     LR:            float = 1e-4
     WEIGHT_DECAY:  float = 1e-4
     GRAD_CLIP:     float = 1.0

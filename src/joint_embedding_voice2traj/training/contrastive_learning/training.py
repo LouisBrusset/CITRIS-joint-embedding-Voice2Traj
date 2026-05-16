@@ -248,6 +248,13 @@ def validate_one_epoch(
 # Plotting helpers
 # ---------------------------------------------------------------------------
 
+# Consistent font sizes for paper / presentation use
+_TFS  = 16   # title
+_LFS  = 14   # axis labels
+_LGFS = 12   # legend
+_TKS  = 12   # tick labels
+
+
 def _save(fig, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=150, bbox_inches="tight")
@@ -259,9 +266,12 @@ def plot_loss_curves(history: dict, out: Path, suffix: str = "") -> None:
     ep = range(1, len(history["train_loss"]) + 1)
     ax.plot(ep, history["train_loss"], "b-",  lw=2, label="Train")
     ax.plot(ep, history["val_loss"],   "r--", lw=2, label="Val")
-    ax.set_xlabel("Epoch"); ax.set_ylabel("InfoNCE loss")
-    ax.set_title("Symmetric InfoNCE — Train / Val")
-    ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("InfoNCE loss [-]", fontsize=_LFS)
+    ax.set_title("Symmetric InfoNCE — Train / Val", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
     _save(fig, out / f"loss_curves{suffix}.png")
 
 
@@ -269,11 +279,14 @@ def plot_loss_directions(history: dict, out: Path) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     ep = range(1, len(history["train_v2t"]) + 1)
     for ax, split in zip(axes, ["train", "val"]):
-        ax.plot(ep, history[f"{split}_v2t"], lw=2, label="Voice->Traj")
-        ax.plot(ep, history[f"{split}_t2v"], lw=2, label="Traj->Voice")
-        ax.set_xlabel("Epoch"); ax.set_ylabel("Cross-entropy")
-        ax.set_title(f"{split.capitalize()} — per-direction")
-        ax.legend(); ax.grid(True, alpha=0.3)
+        ax.plot(ep, history[f"{split}_v2t"], lw=2, label="Voice→Traj")
+        ax.plot(ep, history[f"{split}_t2v"], lw=2, label="Traj→Voice")
+        ax.set_xlabel("Epoch", fontsize=_LFS)
+        ax.set_ylabel("Cross-entropy [-]", fontsize=_LFS)
+        ax.set_title(f"{split.capitalize()} — per-direction losses", fontsize=_TFS)
+        ax.legend(fontsize=_LGFS)
+        ax.tick_params(labelsize=_TKS)
+        ax.grid(True, alpha=0.3)
     fig.tight_layout()
     _save(fig, out / "loss_directions.png")
 
@@ -282,8 +295,10 @@ def plot_temperature(history: dict, out: Path) -> None:
     fig, ax = plt.subplots(figsize=(8, 4))
     ep = range(1, len(history["temperature"]) + 1)
     ax.plot(ep, history["temperature"], "g-", lw=2)
-    ax.set_xlabel("Epoch"); ax.set_ylabel("tau")
-    ax.set_title("Learned InfoNCE temperature")
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel(r"$\mathrm{\tau}$ [-]", fontsize=_LFS)
+    ax.set_title(r"Learned InfoNCE temperature $\mathrm{\tau}$", fontsize=_TFS)
+    ax.tick_params(labelsize=_TKS)
     ax.grid(True, alpha=0.3)
     _save(fig, out / "temperature.png")
 
@@ -295,9 +310,13 @@ def plot_recall(history: dict, out: Path) -> None:
     for key, color in colors.items():
         if key in history:
             ax.plot(ep, history[key], color=color, lw=2, label=key)
-    ax.set_xlabel("Epoch"); ax.set_ylabel("Recall")
-    ax.set_title("Recall@K (validation)")
-    ax.set_ylim(0, 1); ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("Recall [-]", fontsize=_LFS)
+    ax.set_title("Recall@K (validation)", fontsize=_TFS)
+    ax.set_ylim(0, 1)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
     _save(fig, out / "recall_at_k.png")
 
 
@@ -308,21 +327,87 @@ def plot_cosine_distributions(pos: np.ndarray, neg: np.ndarray, out: Path) -> No
     ax.hist(pos, bins=bins, alpha=0.7, color="tomato",    label="Positives", density=True)
     ax.axvline(neg.mean(), color="steelblue", ls="--", lw=1.5, label=f"Neg mean {neg.mean():.3f}")
     ax.axvline(pos.mean(), color="tomato",    ls="--", lw=1.5, label=f"Pos mean {pos.mean():.3f}")
-    ax.set_xlabel("Cosine similarity"); ax.set_ylabel("Density")
-    ax.set_title("Positive vs Negative cosine similarities (joint space)")
-    ax.legend(); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Cosine similarity [-]", fontsize=_LFS)
+    ax.set_ylabel("Density [-]", fontsize=_LFS)
+    ax.set_title("Positive vs Negative cosine similarities (joint space)", fontsize=_TFS)
+    ax.legend(fontsize=_LGFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
     _save(fig, out / "cosine_similarity.png")
 
 
 def plot_lr(history: dict, out: Path) -> None:
     if not history.get("lr"):
         return
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = plt.subplots(figsize=(9, 2.5))
     ep = range(1, len(history["lr"]) + 1)
     ax.plot(ep, history["lr"], "m-", lw=2)
-    ax.set_xlabel("Epoch"); ax.set_ylabel("Learning rate")
-    ax.set_title("Learning rate schedule"); ax.grid(True, alpha=0.3)
+    ax.set_yscale("log")
+    ax.set_xlabel("Epoch", fontsize=_LFS)
+    ax.set_ylabel("Learning rate [-]", fontsize=_LFS)
+    ax.set_title("Learning rate schedule", fontsize=_TFS)
+    ax.tick_params(labelsize=_TKS)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
     _save(fig, out / "learning_rate.png")
+
+
+def plot_loss_and_lr(history: dict, out: Path, suffix: str = "") -> None:
+    """Combined figure: InfoNCE loss (top) + learning rate schedule (bottom), shared x-axis."""
+    if not history.get("lr"):
+        return
+    fig, (ax_top, ax_bot) = plt.subplots(
+        2, 1, figsize=(9, 6.5), sharex=True,
+        gridspec_kw={"height_ratios": [3, 1]},
+    )
+    fig.subplots_adjust(hspace=0.08)
+
+    ep = range(1, len(history["train_loss"]) + 1)
+
+    ax_top.plot(ep, history["train_loss"], "b-",  lw=2, label="Train")
+    ax_top.plot(ep, history["val_loss"],   "r--", lw=2, label="Val")
+    ax_top.set_ylabel("InfoNCE loss [-]", fontsize=_LFS)
+    ax_top.set_title("InfoNCE loss and learning rate", fontsize=_TFS)
+    ax_top.legend(fontsize=_LGFS)
+    ax_top.tick_params(labelsize=_TKS, labelbottom=False)
+    ax_top.grid(True, alpha=0.3)
+
+    ax_bot.plot(ep, history["lr"], "m-", lw=2)
+    ax_bot.set_yscale("log")
+    ax_bot.set_xlabel("Epoch", fontsize=_LFS)
+    ax_bot.set_ylabel("Learning rate [-]", fontsize=_LFS)
+    ax_bot.tick_params(labelsize=_TKS)
+    ax_bot.grid(True, alpha=0.3)
+
+    _save(fig, out / f"loss_and_lr{suffix}.png")
+
+
+def create_loss_gif(progress_dir: Path, out_path: Path, fps: int = 6) -> None:
+    """Animate all periodic loss_and_lr PNG snapshots into a GIF."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("  [GIF] Pillow not installed — skipping GIF creation.")
+        return
+
+    frames_paths = sorted(progress_dir.glob("epoch_*/loss_and_lr.png"))
+    if len(frames_paths) < 2:
+        print("  [GIF] Not enough frames to create GIF.")
+        return
+
+    frames = [Image.open(p).convert("RGB") for p in frames_paths]
+    duration_ms = int(1000 / fps)
+    durations = [duration_ms] * (len(frames) - 1) + [5000]  # Last frame stays 5 seconds
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    frames[0].save(
+        out_path,
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations,
+        loop=0,
+        optimize=False,
+    )
+    print(f"  [GIF] {len(frames)} frames @ {fps} fps -> {out_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -536,9 +621,11 @@ def train(cfg: type[ContrastiveConfig] = ContrastiveConfig) -> None:
             optimizer, lr_scheduler, early_stopper, history, best_val,
         )
 
-        # Periodic loss plot every PLOT_EVERY epochs
+        # Periodic snapshots every PLOT_EVERY epochs (used for GIF + debug)
         if epoch % cfg.PLOT_EVERY == 0:
-            plot_loss_curves(history, progress_dir / f"epoch_{epoch:04d}")
+            ep_dir = progress_dir / f"epoch_{epoch:04d}"
+            plot_loss_curves(history, ep_dir)
+            plot_loss_and_lr(history, ep_dir)
 
         lr_scheduler.step(val_loss)
 
@@ -548,13 +635,15 @@ def train(cfg: type[ContrastiveConfig] = ContrastiveConfig) -> None:
 
     # --- Final figures ---
     print("\nSaving final figures ...")
-    plot_loss_curves(history,      cfg.RESULTS_DIR, suffix="_final")
-    plot_loss_directions(history,  cfg.RESULTS_DIR)
-    plot_temperature(history,      cfg.RESULTS_DIR)
-    plot_recall(history,           cfg.RESULTS_DIR)
-    plot_lr(history,               cfg.RESULTS_DIR)
+    plot_loss_curves(history,           cfg.RESULTS_DIR, suffix="_final")
+    plot_loss_and_lr(history,           cfg.RESULTS_DIR, suffix="_final")
+    plot_loss_directions(history,       cfg.RESULTS_DIR)
+    plot_temperature(history,           cfg.RESULTS_DIR)
+    plot_recall(history,                cfg.RESULTS_DIR)
+    plot_lr(history,                    cfg.RESULTS_DIR)
     pos_sim, neg_sim = cosine_sim_distribution(voice_proj, traj_proj, val_loader, device)
     plot_cosine_distributions(pos_sim, neg_sim, cfg.RESULTS_DIR)
+    create_loss_gif(progress_dir, cfg.RESULTS_DIR / "loss_evolution.gif")
 
     csv_logger.close()
     print(f"Done. Best val loss: {best_val:.4f}")

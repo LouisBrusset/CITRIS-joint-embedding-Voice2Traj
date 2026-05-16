@@ -211,8 +211,10 @@ def _load_paired_samples(
     cfg,
     feature_mean: np.ndarray,
     feature_std:  np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    voice_list, enc_list, gt_list, last_z_list, last_raw_list, past_raw_list = [], [], [], [], [], []
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    voice_list, enc_list, gt_list, last_z_list, last_raw_list, past_raw_list, transcript_list = (
+        [], [], [], [], [], [], []
+    )
 
     for tower in cfg.TOWERS:
         v_path = (
@@ -227,10 +229,12 @@ def _load_paired_samples(
             continue
 
         with h5py.File(v_path, "r") as f:
-            v_ds: h5py.Dataset = f["embeddings"]      # type: ignore[assignment]
-            i_ds: h5py.Dataset = f["sample_indices"]  # type: ignore[assignment]
+            v_ds: h5py.Dataset    = f["embeddings"]      # type: ignore[assignment]
+            i_ds: h5py.Dataset    = f["sample_indices"]  # type: ignore[assignment]
+            meta_ds: h5py.Dataset = f["metadata_json"]   # type: ignore[assignment]
             voice_embs    = np.array(v_ds[:], dtype=np.float32)
             voice_indices = np.array(i_ds[:], dtype=int)
+            raw_meta      = [meta_ds[i] for i in range(len(voice_embs))]
 
         embs         = np.load(t_emb_path)
         meta         = np.load(t_meta_path, allow_pickle=True)
@@ -252,16 +256,26 @@ def _load_paired_samples(
             last_z_list.append(z9)
             last_raw_list.append(raw_features[t_row, cfg.N_CONTEXT - 1, :])
             past_raw_list.append(raw_features[t_row, :cfg.N_CONTEXT, :])
+            # Transcription from metadata JSON
+            try:
+                import json as _json
+                raw = raw_meta[v_row]
+                meta_str = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                transcript = _json.loads(meta_str).get("transcription_text", "")
+            except Exception:
+                transcript = ""
+            transcript_list.append(transcript)
 
         print(f"  {tower}: {len(voice_list) - n_before} paired")
 
     return (
-        np.array(voice_list,    dtype=np.float32),
-        np.array(enc_list,      dtype=np.float32),
-        np.array(gt_list,       dtype=np.float32),
-        np.array(last_z_list,   dtype=np.float32),
-        np.array(last_raw_list, dtype=np.float32),
-        np.array(past_raw_list, dtype=np.float32),
+        np.array(voice_list,      dtype=np.float32),
+        np.array(enc_list,        dtype=np.float32),
+        np.array(gt_list,         dtype=np.float32),
+        np.array(last_z_list,     dtype=np.float32),
+        np.array(last_raw_list,   dtype=np.float32),
+        np.array(past_raw_list,   dtype=np.float32),
+        np.array(transcript_list, dtype=object),
     )
 
 
@@ -348,7 +362,7 @@ def evaluate(cfg=NextStepConfig) -> None:
         _, traj_realnvp = load_realnvp_models(cfg, device)
 
         print("\n=== Loading paired voice+traj samples ===")
-        voice_embs, _, gt_b, last_z_b, last_raw_b, past_raw_b = _load_paired_samples(
+        voice_embs, _, gt_b, last_z_b, last_raw_b, past_raw_b, transcripts_b = _load_paired_samples(
             cfg, feature_mean, feature_std
         )
         print(f"  Total paired: {len(voice_embs):,}")
@@ -366,7 +380,7 @@ def evaluate(cfg=NextStepConfig) -> None:
         )
         all_paths.append(
             PathResult("B: MAE zero-shot", "orange", pred_b_zs, gt_b, last_z_b, last_raw_b, metrics_b_zs,
-                       past_raw=past_raw_b)
+                       past_raw=past_raw_b, transcriptions=transcripts_b)
         )
 
         # PATH B StepPredictor (optional)
@@ -381,7 +395,7 @@ def evaluate(cfg=NextStepConfig) -> None:
             )
             all_paths.append(
                 PathResult("B: StepPredictor", "coral", pred_b_sp, gt_b, last_z_b, last_raw_b, metrics_b_sp,
-                           past_raw=past_raw_b)
+                           past_raw=past_raw_b, transcriptions=transcripts_b)
             )
         except FileNotFoundError as e:
             print(f"\n  [SKIP StepPredictor] {e}")

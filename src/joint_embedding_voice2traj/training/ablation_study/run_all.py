@@ -55,10 +55,16 @@ def main() -> None:
         help="Skip training, run evaluation only.",
     )
     parser.add_argument(
+        "--figure-only", action="store_true",
+        help="Alias for --eval-only: skip training, regenerate all plots from saved checkpoints.",
+    )
+    parser.add_argument(
         "--no-eval", action="store_true",
         help="Skip final evaluation.",
     )
     args = parser.parse_args()
+    if args.figure_only:
+        args.eval_only = True
 
     t_start = time.time()
 

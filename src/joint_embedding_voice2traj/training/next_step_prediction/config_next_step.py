@@ -58,8 +58,8 @@ class NextStepConfig:
     VOICE_MODEL:             str   = "whisper"
     VOICE_DIM:               int   = 1280
     TRAJ_DIM:                int   = 1792   # SEQ_LEN * D_MODEL
-    JOINT_DIM:               int   = 2048
-    CONTRASTIVE_HIDDEN_DIM:  int   = 4096
+    JOINT_DIM:               int   = 1024
+    CONTRASTIVE_HIDDEN_DIM:  int   = 2048
     CONTRASTIVE_DROPOUT:     float = 0.2
 
     # RealNVP architecture  (must match bijective checkpoint)
